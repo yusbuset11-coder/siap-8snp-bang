@@ -31,7 +31,7 @@ DB_PATH = "data/instrumen_8snp.db"
 MENU_REKAP = "C. Rekapitulasi & Kesimpulan (D)"
 MENU_PEDOMAN = "Pedoman Penskoran 8 SNP"
 JENJANG_OPTIONS = ["SMK", "SMA", "SLB"]
-DELETE_PASSWORD = os.getenv("SIAP_8SNP_DELETE_PIN", "admin123")
+DELETE_PASSWORD = os.getenv("SIAP_8SNP_DELETE_PIN", "Lilis1512")
 APP_CREDIT = os.getenv(
     "SIAP_8SNP_CREDIT",
     "Dikembangkan oleh Yustinus Budi Setyanta — PS Cabdin Bangkalan",
