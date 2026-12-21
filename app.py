@@ -1239,8 +1239,3 @@ else:
 
 st.divider()
 st.markdown(f"<div style='text-align:center;color:#64748B;font-size:0.8rem;padding:4px 0 12px;'>{APP_CREDIT}</div>", unsafe_allow_html=True)
-```[cite: 13]
-
-### Langkah Singkat Sebelum *Push*
-* Pastikan `config/indikator_8snp.py` sudah memuat `RUBRIK_INDIKATOR` dan fungsi `get_pedoman_indikator(kode, snp="")`.
-* Simpan `app.py` (`Ctrl+S`), *commit/push* ke GitHub, lalu *reboot* di Streamlit Community Cloud bila perlu.
