@@ -1,0 +1,1244 @@
+import json
+import os
+import sqlite3
+from datetime import datetime
+from io import BytesIO
+
+import pandas as pd
+import streamlit as st
+from docx import Document
+from docx.enum.section import WD_ORIENT
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+from docx.shared import Cm, Pt, RGBColor
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from config.indikator_8snp import (
+    RUBRIK_SKOR,
+    SNP_LIST,
+    get_indikator_items,
+    get_pedoman_snp,
+    ringkas_contoh_bukti,
+)
+
+st.set_page_config(page_title="SIAP-8SNP", page_icon="🏫", layout="wide")
+
+DB_PATH = "data/instrumen_8snp.db"
+MENU_REKAP = "C. Rekapitulasi & Kesimpulan (D)"
+MENU_PEDOMAN = "Pedoman Penskoran 8 SNP"
+JENJANG_OPTIONS = ["SMK", "SMA", "SLB"]
+DELETE_PASSWORD = os.getenv("SIAP_8SNP_DELETE_PIN", "admin123")
+APP_CREDIT = os.getenv(
+    "SIAP_8SNP_CREDIT",
+    "Dikembangkan oleh Yustinus Budi Setyanta — PS Cabdin Bangkalan",
+)
+SKOR_MAKS_PER_SNP = 20
+TOTAL_SKOR_MAKS = SKOR_MAKS_PER_SNP * len(SNP_LIST)  # 160
+
+BULAN_ID = {
+    1: "Januari", 2: "Februari", 3: "Maret", 4: "April", 5: "Mei", 6: "Juni",
+    7: "Juli", 8: "Agustus", 9: "September", 10: "Oktober", 11: "November", 12: "Desember",
+}
+
+
+def format_tanggal_indonesia(dt: datetime | None = None) -> str:
+    now = dt or datetime.now()
+    return f"{now.day} {BULAN_ID[now.month]} {now.year}"
+
+
+def kategori_mutu(nilai_akhir: float) -> str:
+    if nilai_akhir >= 86:
+        return "86–100 (Sangat Baik)"
+    if nilai_akhir >= 71:
+        return "71–85 (Baik)"
+    if nilai_akhir >= 56:
+        return "56–70 (Cukup)"
+    return "< 56 (Kurang)"
+
+
+def init_db() -> None:
+    os.makedirs("data", exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pemantauan_8snp (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tanggal TEXT,
+                tahun_pelajaran TEXT,
+                kota TEXT,
+                npsn TEXT,
+                jenjang TEXT,
+                status_sekolah TEXT,
+                nama_sekolah TEXT,
+                alamat_sekolah TEXT,
+                kepala_sekolah_nip TEXT,
+                petugas TEXT,
+                nip_jabatan TEXT,
+                snp TEXT,
+                skor_perolehan INTEGER,
+                skor_maks INTEGER,
+                persen REAL,
+                kategori TEXT,
+                detail_json TEXT,
+                kekuatan TEXT,
+                kelemahan TEXT,
+                rekomendasi TEXT,
+                status_data TEXT DEFAULT 'Final'
+            )
+            """
+        )
+        cols_info = [r[1] for r in conn.execute("PRAGMA table_info(pemantauan_8snp)").fetchall()]
+        if "status_data" not in cols_info:
+            conn.execute("ALTER TABLE pemantauan_8snp ADD COLUMN status_data TEXT DEFAULT 'Final'")
+        conn.execute("UPDATE pemantauan_8snp SET status_data = 'Final' WHERE status_data IS NULL OR TRIM(status_data) = ''")
+
+
+def queue_record_for_edit(record_id: int) -> None:
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            """
+            SELECT id, tahun_pelajaran, kota, npsn, jenjang, status_sekolah,
+                   nama_sekolah, alamat_sekolah, kepala_sekolah_nip, petugas,
+                   nip_jabatan, snp, detail_json, kekuatan, kelemahan, rekomendasi,
+                   COALESCE(status_data, 'Final')
+            FROM pemantauan_8snp WHERE id = ?
+            """,
+            (record_id,),
+        ).fetchone()
+    if not row:
+        return
+
+    (
+        _, tp, kota, npsn, jenjang, status_sk, sekolah, alamat, ks_nip,
+        petugas, nip_jab, snp, detail_json, kuat, lemah, rek, status_data,
+    ) = row
+    try:
+        detail_rows = json.loads(detail_json or "[]")
+    except json.JSONDecodeError:
+        detail_rows = []
+
+    st.session_state.pending_edit = {
+        "edit_id": record_id,
+        "tahun_pelajaran": tp or "",
+        "kota": kota or "",
+        "npsn": npsn or "",
+        "jenjang": jenjang or "SMK",
+        "status_sekolah": status_sk if status_sk in ("Negeri", "Swasta") else "Negeri",
+        "nama_sekolah": sekolah or "",
+        "alamat_sekolah": alamat or "",
+        "kepala_sekolah_nip": ks_nip or "",
+        "petugas": petugas or "",
+        "nip_jabatan": nip_jab or "",
+        "snp": snp,
+        "detail_rows": detail_rows,
+        "kekuatan": kuat or "",
+        "kelemahan": lemah or "",
+        "rekomendasi": rek or "",
+        "status_data": status_data if status_data in ("Draft", "Final") else "Final",
+    }
+
+
+def apply_pending_edit_if_any() -> None:
+    pending = st.session_state.pop("pending_edit", None)
+    if not pending:
+        return
+
+    jenjang_val = str(pending.get("jenjang") or "SMK").strip().upper()
+    st.session_state.edit_id = pending["edit_id"]
+    st.session_state.edit_status_data = pending.get("status_data", "Final")
+    st.session_state.input_tp = pending["tahun_pelajaran"]
+    st.session_state.input_kota = pending["kota"]
+    st.session_state.input_npsn = pending["npsn"]
+    st.session_state.input_jenjang = jenjang_val if jenjang_val in JENJANG_OPTIONS else "SMK"
+    st.session_state.input_status = pending["status_sekolah"]
+    st.session_state.input_sekolah = pending["nama_sekolah"]
+    st.session_state.input_alamat = pending["alamat_sekolah"]
+    st.session_state.input_ks = pending["kepala_sekolah_nip"]
+    st.session_state.input_petugas = pending["petugas"]
+    st.session_state.input_nip_jab = pending["nip_jabatan"]
+    st.session_state.input_kuat = pending["kekuatan"]
+    st.session_state.input_lemah = pending["kelemahan"]
+    st.session_state.input_rek = pending["rekomendasi"]
+
+    snp = pending["snp"]
+    if snp in SNP_LIST:
+        st.session_state.menu_aktif = snp
+        items = get_indikator_items(snp)
+        detail_rows = pending["detail_rows"]
+        for i, _entry in enumerate(items, start=1):
+            saved = detail_rows[i - 1] if i - 1 < len(detail_rows) else {}
+            skor_val = int(saved.get("Skor", 0))
+            if skor_val not in (0, 1, 2, 3, 4):
+                skor_val = 0
+            st.session_state[f"skor_{snp}_{i}"] = skor_val
+            st.session_state[f"cat_{snp}_{i}"] = str(saved.get("Catatan Temuan", saved.get("Catatan", "")))
+            st.session_state[f"link_{snp}_{i}"] = str(saved.get("Tautan Bukti", ""))
+
+
+def get_school_records(df_db: pd.DataFrame) -> dict[str, dict]:
+    schools: dict[str, dict] = {}
+    if df_db.empty:
+        return schools
+    for _, r in df_db.iterrows():
+        npsn_val = str(r.get("npsn") or "").strip()
+        nama_val = str(r.get("nama_sekolah") or "").strip()
+        key = f"{npsn_val or '-'} — {nama_val or 'Tanpa Nama'}"
+        if key not in schools:
+            schools[key] = dict(r)
+    return schools
+
+
+def apply_school_to_form(rec: dict) -> None:
+    jenjang_val = str(rec.get("jenjang") or "SMK").strip().upper()
+    st.session_state.input_tp = str(rec.get("tahun_pelajaran") or st.session_state.input_tp)
+    st.session_state.input_kota = str(rec.get("kota") or "")
+    st.session_state.input_npsn = str(rec.get("npsn") or "")
+    st.session_state.input_jenjang = jenjang_val if jenjang_val in JENJANG_OPTIONS else "SMK"
+    st_status = str(rec.get("status_sekolah") or "Negeri")
+    st.session_state.input_status = st_status if st_status in ("Negeri", "Swasta") else "Negeri"
+    st.session_state.input_sekolah = str(rec.get("nama_sekolah") or "")
+    st.session_state.input_alamat = str(rec.get("alamat_sekolah") or "")
+    st.session_state.input_ks = str(rec.get("kepala_sekolah_nip") or "")
+    st.session_state.input_petugas = str(rec.get("petugas") or "")
+    st.session_state.input_nip_jab = str(rec.get("nip_jabatan") or "")
+    st.session_state.input_kuat = str(rec.get("kekuatan") or "")
+    st.session_state.input_lemah = str(rec.get("kelemahan") or "")
+    st.session_state.input_rek = str(rec.get("rekomendasi") or "")
+
+
+def simpan_pemantauan(
+    status_data: str,
+    tgl_str: str,
+    tp_val: str,
+    kota_val: str,
+    npsn_val: str,
+    jenjang_val: str,
+    status_sk_val: str,
+    sekolah_val: str,
+    alamat_val: str,
+    ks_val: str,
+    petugas_val: str,
+    nip_jab_val: str,
+    snp_val: str,
+    skor_total: int,
+    pct_val: float,
+    kat_val: str,
+    rows_payload: list[dict],
+) -> None:
+    detail_str = json.dumps(rows_payload, ensure_ascii=False)
+    kuat_val = st.session_state.input_kuat
+    lemah_val = st.session_state.input_lemah
+    rek_val = st.session_state.input_rek
+
+    with sqlite3.connect(DB_PATH) as conn:
+        if st.session_state.edit_id is not None:
+            conn.execute(
+                """
+                UPDATE pemantauan_8snp
+                SET tanggal=?, tahun_pelajaran=?, kota=?, npsn=?, jenjang=?, status_sekolah=?,
+                    nama_sekolah=?, alamat_sekolah=?, kepala_sekolah_nip=?, petugas=?,
+                    nip_jabatan=?, snp=?, skor_perolehan=?, skor_maks=?, persen=?,
+                    kategori=?, detail_json=?, kekuatan=?, kelemahan=?, rekomendasi=?,
+                    status_data=?
+                WHERE id=?
+                """,
+                (
+                    tgl_str, tp_val, kota_val, npsn_val, jenjang_val, status_sk_val,
+                    sekolah_val, alamat_val, ks_val, petugas_val, nip_jab_val,
+                    snp_val, skor_total, SKOR_MAKS_PER_SNP, pct_val, kat_val,
+                    detail_str, kuat_val, lemah_val, rek_val, status_data,
+                    st.session_state.edit_id,
+                ),
+            )
+            st.session_state.edit_id = None
+            st.session_state.edit_status_data = "Final"
+        else:
+            conn.execute(
+                """
+                INSERT INTO pemantauan_8snp (
+                    tanggal, tahun_pelajaran, kota, npsn, jenjang, status_sekolah,
+                    nama_sekolah, alamat_sekolah, kepala_sekolah_nip, petugas,
+                    nip_jabatan, snp, skor_perolehan, skor_maks, persen,
+                    kategori, detail_json, kekuatan, kelemahan, rekomendasi,
+                    status_data
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    tgl_str, tp_val, kota_val, npsn_val, jenjang_val, status_sk_val,
+                    sekolah_val, alamat_val, ks_val, petugas_val, nip_jab_val,
+                    snp_val, skor_total, SKOR_MAKS_PER_SNP, pct_val, kat_val,
+                    detail_str, kuat_val, lemah_val, rek_val, status_data,
+                ),
+            )
+
+
+def _set_cell_shading(cell, fill_hex: str) -> None:
+    cell._tc.get_or_add_tcPr().append(parse_xml(f'<w:shd {nsdecls("w")} w:fill="{fill_hex}"/>'))
+
+
+def _set_cell_margins(cell, top: int = 75, bottom: int = 75, left: int = 100, right: int = 100) -> None:
+    tcPr = cell._tc.get_or_add_tcPr()
+    tcMar = OxmlElement("w:tcMar")
+    for m, val in [("top", top), ("bottom", bottom), ("left", left), ("right", right)]:
+        node = OxmlElement(f"w:{m}")
+        node.set(qn("w:w"), str(val))
+        node.set(qn("w:type"), "dxa")
+        tcMar.append(node)
+    tcPr.append(tcMar)
+
+
+def _set_table_borders(table, color: str = "94A3B8", sz: str = "4") -> None:
+    tblPr = table._tbl.tblPr
+    tblPr.append(
+        parse_xml(
+            f"""
+            <w:tblBorders {nsdecls("w")}>
+                <w:top w:val="single" w:sz="{sz}" w:space="0" w:color="{color}"/>
+                <w:bottom w:val="single" w:sz="{sz}" w:space="0" w:color="{color}"/>
+                <w:left w:val="single" w:sz="{sz}" w:space="0" w:color="{color}"/>
+                <w:right w:val="single" w:sz="{sz}" w:space="0" w:color="{color}"/>
+                <w:insideH w:val="single" w:sz="{sz}" w:space="0" w:color="{color}"/>
+                <w:insideV w:val="single" w:sz="{sz}" w:space="0" w:color="{color}"/>
+            </w:tblBorders>
+            """
+        )
+    )
+
+
+def _set_table_indent_cm(table, indent_cm: float) -> None:
+    tblPr = table._tbl.tblPr
+    existing = tblPr.find(qn("w:tblInd"))
+    if existing is not None:
+        tblPr.remove(existing)
+    tbl_ind = OxmlElement("w:tblInd")
+    tbl_ind.set(qn("w:w"), str(int(round(indent_cm * 567))))
+    tbl_ind.set(qn("w:type"), "dxa")
+    tblPr.append(tbl_ind)
+
+
+def _set_table_fixed_layout(table, col_widths_cm: list[float]) -> None:
+    total_dxa = int(round(sum(col_widths_cm) * 567))
+    tblPr = table._tbl.tblPr
+    for tag in ("w:tblW", "w:tblLayout"):
+        existing = tblPr.find(qn(tag))
+        if existing is not None:
+            tblPr.remove(existing)
+    tblW = OxmlElement("w:tblW")
+    tblW.set(qn("w:w"), str(total_dxa))
+    tblW.set(qn("w:type"), "dxa")
+    tblPr.append(tblW)
+    tblLayout = OxmlElement("w:tblLayout")
+    tblLayout.set(qn("w:type"), "fixed")
+    tblPr.append(tblLayout)
+
+    tblGrid = table._tbl.tblGrid
+    if tblGrid is not None:
+        table._tbl.remove(tblGrid)
+    new_grid = OxmlElement("w:tblGrid")
+    for w_cm in col_widths_cm:
+        gridCol = OxmlElement("w:gridCol")
+        gridCol.set(qn("w:w"), str(int(round(w_cm * 567))))
+        new_grid.append(gridCol)
+    table._tbl.insert(1, new_grid)
+
+    for row in table.rows:
+        for idx, w_cm in enumerate(col_widths_cm):
+            cell = row.cells[idx]
+            tcPr = cell._tc.get_or_add_tcPr()
+            tcW = tcPr.find(qn("w:tcW"))
+            if tcW is None:
+                tcW = OxmlElement("w:tcW")
+                tcPr.append(tcW)
+            tcW.set(qn("w:w"), str(int(round(w_cm * 567))))
+            tcW.set(qn("w:type"), "dxa")
+
+
+def _set_row_cant_split(row) -> None:
+    row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+
+
+def _set_row_header(row) -> None:
+    row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+
+
+def to_excel_bytes(ident: dict, df_rekap: pd.DataFrame, df_detail: pd.DataFrame, kesimpulan: dict) -> bytes:
+    buf = BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        wb = writer.book
+        navy = PatternFill("solid", fgColor="0F2942")
+        sub = PatternFill("solid", fgColor="E2E8F0")
+        hdr = PatternFill("solid", fgColor="1E3A5F")
+        zebra = PatternFill("solid", fgColor="F8FAFC")
+        thin = Side(style="thin", color="CBD5E1")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        f_title = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+        f_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        f_body = Font(name="Calibri", size=11, color="0F172A")
+        f_bold = Font(name="Calibri", size=11, bold=True, color="0F172A")
+
+        ws = wb.create_sheet("Rekapitulasi_8SNP")
+        max_c = max(len(df_rekap.columns), 5)
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max_c)
+        ws["A1"] = f"INSTRUMEN PEMANTAUAN DAN EVALUASI 8 SNP — TP {ident.get('Tahun Pelajaran', '-')}"
+        ws["A1"].font, ws["A1"].fill = f_title, navy
+        ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[1].height = 32
+
+        ident_items = [
+            ("Nama Satuan Pendidikan", ident.get("Nama Satuan Pendidikan", "-")),
+            ("NPSN / Jenjang / Status", f"{ident.get('NPSN', '-')} / {ident.get('Jenjang', '-')} / {ident.get('Status', '-')}"),
+            ("Alamat Lengkap Sekolah", ident.get("Alamat Lengkap Sekolah", "-")),
+            ("Nama Kepala Sekolah / NIP", ident.get("Nama Kepala Sekolah / NIP", "-")),
+            ("Nama Pengawas / Tim Monev", ident.get("Nama Pengawas / Tim Monev", "-")),
+            ("NIP / Jabatan Petugas", ident.get("NIP / Jabatan Petugas", "-")),
+            ("Hari / Tanggal Pemantauan", ident.get("Hari / Tanggal Pemantauan", "-")),
+        ]
+        r_ptr = 3
+        for lbl, val in ident_items:
+            ws.cell(row=r_ptr, column=1, value=lbl).font = f_bold
+            ws.merge_cells(start_row=r_ptr, start_column=2, end_row=r_ptr, end_column=max_c)
+            ws.cell(row=r_ptr, column=2, value=val).font = f_body
+            for c in range(1, max_c + 1):
+                ws.cell(row=r_ptr, column=c).border = border
+                ws.cell(row=r_ptr, column=c).fill = sub if c == 1 else PatternFill(fill_type=None)
+            r_ptr += 1
+
+        r_ptr += 1
+        ws.merge_cells(start_row=r_ptr, start_column=1, end_row=r_ptr, end_column=max_c)
+        ws.cell(row=r_ptr, column=1, value="C. REKAPITULASI HASIL PEMANTAUAN 8 SNP").font = f_bold
+        r_ptr += 1
+
+        hdr_row = r_ptr
+        for j, col in enumerate(df_rekap.columns, start=1):
+            cell = ws.cell(row=hdr_row, column=j, value=col)
+            cell.font, cell.fill, cell.border = f_hdr, hdr, border
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[hdr_row].height = 28
+
+        for i, row in enumerate(df_rekap.itertuples(index=False), start=hdr_row + 1):
+            fill = zebra if i % 2 == 0 else PatternFill(fill_type=None)
+            for j, val in enumerate(row, start=1):
+                col = str(df_rekap.columns[j - 1])
+                cell = ws.cell(row=i, column=j, value=val)
+                cell.font = f_body
+                if fill.fill_type:
+                    cell.fill = fill
+                cell.border = border
+                if col in {"Skor Maksimal", "Skor Perolehan", "No"}:
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                elif col == "Persentase (%)":
+                    cell.number_format = "0.0"
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                else:
+                    cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            ws.row_dimensions[i].height = 25
+
+        r_ptr = hdr_row + len(df_rekap) + 2
+        for k, v in [
+            ("D.1 Kekuatan Utama", kesimpulan.get("kekuatan", "-")),
+            ("D.2 Aspek yang Perlu Ditingkatkan", kesimpulan.get("kelemahan", "-")),
+            ("D.3 Rekomendasi Tindak Lanjut", kesimpulan.get("rekomendasi", "-")),
+        ]:
+            ws.cell(row=r_ptr, column=1, value=k).font = f_bold
+            ws.merge_cells(start_row=r_ptr, start_column=2, end_row=r_ptr, end_column=max_c)
+            ws.cell(row=r_ptr, column=2, value=v or "-").font = f_body
+            ws.cell(row=r_ptr, column=2).alignment = Alignment(wrap_text=True, vertical="top")
+            ws.row_dimensions[r_ptr].height = 42
+            r_ptr += 1
+
+        sum_w = {1: 30, 2: 44, 3: 18, 4: 18, 5: 18, 6: 18}
+        for c_idx, w in sum_w.items():
+            ws.column_dimensions[get_column_letter(c_idx)].width = w
+        ws.views.sheetView[0].showGridLines = True
+
+        ws_d = wb.create_sheet("Rincian_Indikator")
+        max_d = max(len(df_detail.columns), 1)
+        ws_d.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max_d)
+        ws_d["A1"] = "B. RINCIAN BUTIR PEMANTAUAN 8 SNP (SKALA 0–4)"
+        ws_d["A1"].font, ws_d["A1"].fill = f_title, navy
+        ws_d["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        ws_d.row_dimensions[1].height = 30
+
+        for j, col in enumerate(df_detail.columns, start=1):
+            cell = ws_d.cell(row=3, column=j, value=col)
+            cell.font, cell.fill, cell.border = f_hdr, hdr, border
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws_d.row_dimensions[3].height = 28
+
+        det_w = {
+            "SNP": 28, "Kode": 9, "Aspek / Indikator Pemantauan": 46,
+            "Bukti Fisik Rujukan": 38, "Skor": 8, "Catatan Temuan": 36,
+            "Tautan Bukti": 32, "Status Tautan": 14,
+        }
+        for i, row in enumerate(df_detail.itertuples(index=False), start=4):
+            fill = zebra if i % 2 == 0 else PatternFill(fill_type=None)
+            max_lines = 1
+            for j, val in enumerate(row, start=1):
+                col = str(df_detail.columns[j - 1])
+                cell = ws_d.cell(row=i, column=j, value=val)
+                cell.font = f_bold if col == "Skor" else f_body
+                if fill.fill_type:
+                    cell.fill = fill
+                cell.border = border
+                cell.alignment = Alignment(
+                    horizontal="center" if col in {"Kode", "Skor", "Status Tautan"} else "left",
+                    vertical="top",
+                    wrap_text=True,
+                )
+                w_est = max(det_w.get(col, 22) - 3, 8)
+                txt = "" if val is None else str(val)
+                lines = sum(max(1, (len(ln) + w_est - 1) // w_est) for ln in (txt.splitlines() or [""]))
+                max_lines = max(max_lines, lines)
+            ws_d.row_dimensions[i].height = max(26, max_lines * 17 + 8)
+
+        for j, col in enumerate(df_detail.columns, start=1):
+            ws_d.column_dimensions[get_column_letter(j)].width = det_w.get(col, 24)
+        ws_d.freeze_panes = "A4"
+        ws_d.views.sheetView[0].showGridLines = True
+
+        if "Sheet" in wb.sheetnames and len(wb.sheetnames) > 1:
+            wb.remove(wb["Sheet"])
+    return buf.getvalue()
+
+
+def to_docx_bytes(ident: dict, rekap_rows: list[dict], detail_rows: list[dict], kesimpulan: dict) -> bytes:
+    doc = Document()
+    sec = doc.sections[0]
+    sec.orientation = WD_ORIENT.LANDSCAPE
+    sec.page_width, sec.page_height = Cm(29.7), Cm(21.0)
+    sec.top_margin = sec.bottom_margin = Cm(1.1)
+    sec.left_margin = sec.right_margin = Cm(1.2)
+    total_w = 27.3
+
+    style_normal = doc.styles["Normal"]
+    style_normal.font.name = "Calibri"
+    style_normal.font.size = Pt(11)
+    style_normal.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+
+    p_t = doc.add_paragraph()
+    p_t.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_t.paragraph_format.space_before = Pt(0)
+    p_t.paragraph_format.space_after = Pt(2)
+    r_t = p_t.add_run("INSTRUMEN PEMANTAUAN DAN EVALUASI\nDELAPAN STANDAR NASIONAL PENDIDIKAN (8 SNP)")
+    r_t.bold, r_t.font.size = True, Pt(15)
+    r_t.font.color.rgb = RGBColor(0x0F, 0x29, 0x42)
+
+    p_tp = doc.add_paragraph()
+    p_tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_tp.paragraph_format.space_before = Pt(0)
+    p_tp.paragraph_format.space_after = Pt(8)
+    r_tp = p_tp.add_run(f"Tahun Pelajaran {ident.get('Tahun Pelajaran') or '20...... / 20......'}")
+    r_tp.font.size = Pt(11.5)
+
+    p_a = doc.add_paragraph()
+    p_a.paragraph_format.space_before = Pt(4)
+    p_a.paragraph_format.space_after = Pt(4)
+    ra = p_a.add_run("A. IDENTITAS SATUAN PENDIDIKAN & PETUGAS PEMANTAUAN")
+    ra.bold, ra.font.size = True, Pt(11.5)
+
+    ident_fields = [
+        ("Nama Satuan Pendidikan", ident.get("Nama Satuan Pendidikan", "")),
+        ("NPSN / Jenjang / Status", f"{ident.get('NPSN', '')} / {ident.get('Jenjang', '')} / {ident.get('Status', '')}"),
+        ("Alamat Lengkap Sekolah", ident.get("Alamat Lengkap Sekolah", "")),
+        ("Nama Kepala Sekolah / NIP", ident.get("Nama Kepala Sekolah / NIP", "")),
+        ("Nama Pengawas / Tim Monev", ident.get("Nama Pengawas / Tim Monev", "")),
+        ("NIP / Jabatan Petugas", ident.get("NIP / Jabatan Petugas", "")),
+        ("Hari / Tanggal Pemantauan", ident.get("Hari / Tanggal Pemantauan", "")),
+    ]
+    tbl_a = doc.add_table(rows=len(ident_fields), cols=2)
+    tbl_a.alignment = WD_TABLE_ALIGNMENT.LEFT
+    ident_indent_cm = 0.55
+    _set_table_indent_cm(tbl_a, ident_indent_cm)
+    _set_table_borders(tbl_a, "CBD5E1", "4")
+    for r_i, (k, v) in enumerate(ident_fields):
+        row = tbl_a.rows[r_i]
+        _set_row_cant_split(row)
+        _set_cell_shading(row.cells[0], "F1F5F9")
+        _set_cell_margins(row.cells[0], 45, 45, 90, 90)
+        _set_cell_margins(row.cells[1], 45, 45, 90, 90)
+        p0 = row.cells[0].paragraphs[0]
+        p0.paragraph_format.space_after = Pt(0)
+        r0 = p0.add_run(k)
+        r0.bold, r0.font.size = True, Pt(10.5)
+        p1 = row.cells[1].paragraphs[0]
+        p1.paragraph_format.space_after = Pt(0)
+        r1 = p1.add_run(f": {v or '........................................'}")
+        r1.font.size = Pt(10.5)
+    _set_table_fixed_layout(tbl_a, [6.2, total_w - ident_indent_cm - 6.2])
+
+    p_b = doc.add_paragraph()
+    p_b.paragraph_format.space_before = Pt(10)
+    p_b.paragraph_format.space_after = Pt(4)
+    rb = p_b.add_run("B. INSTRUMEN PEMANTAUAN DELAPAN STANDAR NASIONAL PENDIDIKAN (8 SNP)")
+    rb.bold, rb.font.size = True, Pt(11.5)
+
+    grouped: dict[str, list[dict]] = {s: [] for s in SNP_LIST}
+    for item in detail_rows:
+        grouped.setdefault(item.get("SNP", SNP_LIST[0]), []).append(item)
+
+    for snp in SNP_LIST:
+        items_snp = grouped.get(snp, [])
+        tbl_b = doc.add_table(rows=1, cols=8)
+        tbl_b.alignment = WD_TABLE_ALIGNMENT.CENTER
+        _set_table_borders(tbl_b, "94A3B8", "4")
+        widths_b = [1.3, 10.6, 0.85, 0.85, 0.85, 0.85, 0.85, 11.15]
+
+        r_snp = tbl_b.rows[0]
+        _set_row_cant_split(r_snp)
+        c_merge = r_snp.cells[0].merge(r_snp.cells[7])
+        _set_cell_shading(c_merge, "0F2942")
+        _set_cell_margins(c_merge, 65, 65, 90, 90)
+        ps = c_merge.paragraphs[0]
+        ps.paragraph_format.space_after = Pt(0)
+        rs = ps.add_run(snp)
+        rs.bold, rs.font.size = True, Pt(11)
+        rs.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+        hdr = tbl_b.add_row()
+        _set_row_header(hdr)
+        _set_row_cant_split(hdr)
+        for j, htxt in enumerate(
+            ["No", "Aspek / Indikator Pemantauan", "0", "1", "2", "3", "4", "Bukti Fisik / Catatan Temuan"]
+        ):
+            cell = hdr.cells[j]
+            _set_cell_shading(cell, "1E3A5F")
+            _set_cell_margins(cell, 60, 60, 75, 75)
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_after = Pt(0)
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER if j not in (1, 7) else WD_ALIGN_PARAGRAPH.LEFT
+            rh = p.add_run(htxt)
+            rh.bold, rh.font.size = True, Pt(10.5)
+            rh.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+        skor_sum = 0
+        for it in items_snp:
+            skor_val = int(it.get("Skor", 0))
+            skor_sum += skor_val
+            indikator_txt = it.get("Aspek / Indikator Pemantauan") or it.get("Indikator") or ""
+            bukti_rujukan = it.get("Bukti Fisik Rujukan") or it.get("Bukti Dukung Wajib") or ""
+            catatan_txt = it.get("Catatan Temuan") or it.get("Catatan") or "-"
+            tautan_txt = it.get("Tautan Bukti") or ""
+
+            row = tbl_b.add_row()
+            _set_row_cant_split(row)
+            for j in range(8):
+                _set_cell_margins(row.cells[j], 60, 60, 75, 75)
+
+            p0 = row.cells[0].paragraphs[0]
+            p0.paragraph_format.space_after = Pt(0)
+            p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p0.add_run(str(it.get("Kode", it.get("No", "")))).font.size = Pt(10.5)
+
+            p1 = row.cells[1].paragraphs[0]
+            p1.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            p1.paragraph_format.space_after = Pt(0)
+            p1.add_run(str(indikator_txt)).font.size = Pt(10.5)
+
+            for s_idx in range(5):
+                ps_cell = row.cells[2 + s_idx].paragraphs[0]
+                ps_cell.paragraph_format.space_after = Pt(0)
+                ps_cell.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                r_chk = ps_cell.add_run("✓" if skor_val == s_idx else "")
+                r_chk.bold = skor_val == s_idx
+                r_chk.font.size = Pt(10.5)
+
+            bukti_txt = f"Bukti: {bukti_rujukan}\nCatatan: {catatan_txt}"
+            if tautan_txt:
+                bukti_txt += f"\nTautan: {tautan_txt}"
+            p7 = row.cells[7].paragraphs[0]
+            p7.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            p7.paragraph_format.space_after = Pt(0)
+            p7.add_run(bukti_txt).font.size = Pt(10)
+
+        tot_row = tbl_b.add_row()
+        _set_row_cant_split(tot_row)
+        c_lbl = tot_row.cells[0].merge(tot_row.cells[1])
+        _set_cell_shading(c_lbl, "EEF2F6")
+        _set_cell_margins(c_lbl, 60, 60, 85, 85)
+        pl = c_lbl.paragraphs[0]
+        pl.paragraph_format.space_after = Pt(0)
+        rl = pl.add_run(f"Jumlah Skor {snp} (Maks. {SKOR_MAKS_PER_SNP})")
+        rl.bold, rl.font.size = True, Pt(10.5)
+
+        pct_snp = (skor_sum / SKOR_MAKS_PER_SNP) * 100.0
+        c_val = tot_row.cells[2].merge(tot_row.cells[7])
+        _set_cell_shading(c_val, "EEF2F6")
+        _set_cell_margins(c_val, 60, 60, 85, 85)
+        pv = c_val.paragraphs[0]
+        pv.paragraph_format.space_after = Pt(0)
+        rv = pv.add_run(f"Skor Perolehan: {skor_sum}   |   Persentase: {pct_snp:.1f}%")
+        rv.bold, rv.font.size = True, Pt(10.5)
+
+        _set_table_fixed_layout(tbl_b, widths_b)
+        p_sp = doc.add_paragraph()
+        p_sp.paragraph_format.space_before = Pt(0)
+        p_sp.paragraph_format.space_after = Pt(6)
+
+    p_c = doc.add_paragraph()
+    p_c.paragraph_format.space_before = Pt(6)
+    p_c.paragraph_format.space_after = Pt(4)
+    rc = p_c.add_run("C. REKAPITULASI HASIL PEMANTAUAN 8 SNP")
+    rc.bold, rc.font.size = True, Pt(11.5)
+
+    tbl_c = doc.add_table(rows=1, cols=5)
+    tbl_c.alignment = WD_TABLE_ALIGNMENT.CENTER
+    _set_table_borders(tbl_c, "94A3B8", "4")
+    for j, htxt in enumerate(
+        ["No", "Komponen Standar Nasional Pendidikan", "Skor Maksimal", "Skor Perolehan", "Persentase (%)"]
+    ):
+        cell = tbl_c.rows[0].cells[j]
+        _set_cell_shading(cell, "0F2942")
+        _set_cell_margins(cell, 65, 65, 85, 85)
+        p = cell.paragraphs[0]
+        p.paragraph_format.space_after = Pt(0)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER if j != 1 else WD_ALIGN_PARAGRAPH.LEFT
+        rh = p.add_run(htxt)
+        rh.bold, rh.font.size, rh.font.color.rgb = True, Pt(10.5), RGBColor(0xFF, 0xFF, 0xFF)
+
+    tot_perolehan = 0
+    for idx_s, r_item in enumerate(rekap_rows, start=1):
+        row = tbl_c.add_row()
+        _set_row_cant_split(row)
+        per = int(r_item.get("skor_perolehan", 0))
+        tot_perolehan += per
+        pct = (per / SKOR_MAKS_PER_SNP) * 100.0
+        vals = [str(idx_s), r_item.get("snp", ""), str(SKOR_MAKS_PER_SNP), str(per), f"{pct:.1f}%"]
+        for j, v in enumerate(vals):
+            cell = row.cells[j]
+            _set_cell_margins(cell, 55, 55, 85, 85)
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_after = Pt(0)
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER if j != 1 else WD_ALIGN_PARAGRAPH.LEFT
+            p.add_run(v).font.size = Pt(10.5)
+
+    r_tot = tbl_c.add_row()
+    _set_row_cant_split(r_tot)
+    nilai_akhir = (tot_perolehan / TOTAL_SKOR_MAKS) * 100.0
+    for j, v in enumerate([
+        "", "TOTAL KESELURUHAN 8 SNP", str(TOTAL_SKOR_MAKS), str(tot_perolehan), f"{nilai_akhir:.1f}%"
+    ]):
+        cell = r_tot.cells[j]
+        _set_cell_shading(cell, "E2E8F0")
+        _set_cell_margins(cell, 65, 65, 85, 85)
+        pt_row = cell.paragraphs[0]
+        pt_row.paragraph_format.space_after = Pt(0)
+        rt = pt_row.add_run(v)
+        rt.bold, rt.font.size = True, Pt(10.5)
+    _set_table_fixed_layout(tbl_c, [1.5, 14.8, 3.6, 3.7, 3.7])
+
+    p_rum = doc.add_paragraph()
+    p_rum.paragraph_format.space_before = Pt(6)
+    p_rum.paragraph_format.space_after = Pt(6)
+    r_rum = p_rum.add_run(
+        f"Rumus Nilai Akhir: ({tot_perolehan} ÷ {TOTAL_SKOR_MAKS}) × 100 = {nilai_akhir:.1f}%  |  "
+        f"Kategori: {kategori_mutu(nilai_akhir)}"
+    )
+    r_rum.font.size = Pt(11)
+
+    p_d = doc.add_paragraph()
+    p_d.paragraph_format.space_before = Pt(6)
+    p_d.paragraph_format.space_after = Pt(4)
+    rd = p_d.add_run("D. KESIMPULAN, KEKUATAN UTAMA, DAN REKOMENDASI TINDAK LANJUT")
+    rd.bold, rd.font.size = True, Pt(11.5)
+
+    d_items = [
+        ("1. Kekuatan Utama Satuan Pendidikan (Standar/Indikator yang sudah unggul):", "kekuatan"),
+        ("2. Aspek yang Perlu Ditingkatkan (Standar/Indikator dengan skor rendah):", "kelemahan"),
+        ("3. Rekomendasi Tindak Lanjut & Target Waktu Perbaikan:", "rekomendasi"),
+    ]
+    tbl_d = doc.add_table(rows=len(d_items) * 2, cols=1)
+    tbl_d.alignment = WD_TABLE_ALIGNMENT.CENTER
+    _set_table_borders(tbl_d, "94A3B8", "4")
+    for idx_d, (lbl, key) in enumerate(d_items):
+        row_lbl = tbl_d.rows[idx_d * 2]
+        row_box = tbl_d.rows[idx_d * 2 + 1]
+        _set_row_cant_split(row_lbl)
+        _set_row_cant_split(row_box)
+
+        c_lbl = row_lbl.cells[0]
+        _set_cell_shading(c_lbl, "EEF2F6")
+        _set_cell_margins(c_lbl, 55, 55, 100, 100)
+        pl = c_lbl.paragraphs[0]
+        pl.paragraph_format.space_after = Pt(0)
+        rl = pl.add_run(lbl)
+        rl.bold, rl.font.size = True, Pt(10.5)
+
+        c_box = row_box.cells[0]
+        _set_cell_shading(c_box, "FFFFFF")
+        _set_cell_margins(c_box, 90, 90, 110, 110)
+        pb = c_box.paragraphs[0]
+        pb.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        pb.paragraph_format.space_after = Pt(0)
+        val_d = (kesimpulan.get(key) or "").strip()
+        rb = pb.add_run(val_d if val_d else " ")
+        rb.font.size = Pt(10.5)
+    _set_table_fixed_layout(tbl_d, [total_w])
+
+    kota = (ident.get("Kota") or "........................................").strip()
+    tgl_id = ident.get("Hari / Tanggal Pemantauan") or format_tanggal_indonesia()
+
+    p_sp_ttd = doc.add_paragraph()
+    p_sp_ttd.paragraph_format.space_before = Pt(10)
+    p_sp_ttd.paragraph_format.space_after = Pt(0)
+
+    tbl_ttd = doc.add_table(rows=1, cols=2)
+    tbl_ttd.alignment = WD_TABLE_ALIGNMENT.CENTER
+    _set_row_cant_split(tbl_ttd.rows[0])
+    ks_txt = ident.get("Nama Kepala Sekolah / NIP") or "......................................................"
+    pt_txt = ident.get("Nama Pengawas / Tim Monev") or "......................................................"
+    nip_pt = ident.get("NIP / Jabatan Petugas") or "................................................"
+
+    p_k = tbl_ttd.rows[0].cells[0].paragraphs[0]
+    p_k.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_k.paragraph_format.space_after = Pt(0)
+    p_k.add_run(f"\nMengetahui,\nKepala Satuan Pendidikan\n\n\n( {ks_txt} )").font.size = Pt(10.5)
+
+    p_p = tbl_ttd.rows[0].cells[1].paragraphs[0]
+    p_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p_p.paragraph_format.space_after = Pt(0)
+    p_p.add_run(
+        f"{kota}, {tgl_id}\nPetugas Pemantauan,\nPengawas Sekolah / Tim Monev\n\n\n( {pt_txt} )\nNIP. {nip_pt}"
+    ).font.size = Pt(10.5)
+    _set_table_fixed_layout(tbl_ttd, [13.65, 13.65])
+
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+init_db()
+for k, default in [
+    ("menu_aktif", SNP_LIST[0]),
+    ("edit_id", None),
+    ("edit_status_data", "Final"),
+    ("input_tp", f"{datetime.now().year} / {datetime.now().year + 1}"),
+    ("input_kota", ""),
+    ("input_npsn", ""),
+    ("input_jenjang", "SMK"),
+    ("input_status", "Negeri"),
+    ("input_sekolah", ""),
+    ("input_alamat", ""),
+    ("input_ks", ""),
+    ("input_petugas", ""),
+    ("input_nip_jab", ""),
+    ("input_kuat", ""),
+    ("input_lemah", ""),
+    ("input_rek", ""),
+]:
+    if k not in st.session_state:
+        st.session_state[k] = default
+
+apply_pending_edit_if_any()
+
+st.markdown(
+    """
+    <div style="background:#0F2942;color:#FFFFFF;padding:18px 22px;border-radius:10px;margin-bottom:14px;">
+        <h2 style="margin:0;color:#FFFFFF;">SIAP-8SNP — Sistem Informasi Pemantauan dan Evaluasi 8 SNP</h2>
+        <p style="margin:4px 0 0;color:#DCE8F5;">Skala 0–4 • 40 Indikator (Maks. 20/SNP, Total 160) • Draft & Final • Bagian A, B, C & D</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+if st.session_state.edit_id is not None:
+    b_col, c_col = st.columns([5, 1])
+    b_col.warning(
+        f"Mode **Edit Data Tersimpan (ID #{st.session_state.edit_id} • Status: {st.session_state.edit_status_data})**."
+    )
+    if c_col.button("Batal Edit", use_container_width=True):
+        st.session_state.edit_id = None
+        st.session_state.edit_status_data = "Final"
+        st.rerun()
+
+with st.expander("A. Identitas Satuan Pendidikan & Petugas Pemantauan", expanded=True):
+    a1, a2, a3, a4 = st.columns([2, 1.5, 1.2, 1.3])
+    tp = a1.text_input("Tahun Pelajaran", key="input_tp", placeholder="2026 / 2027")
+    npsn = a2.text_input("NPSN", key="input_npsn", placeholder="20531xxx")
+    jenjang = a3.selectbox("Jenjang", JENJANG_OPTIONS, key="input_jenjang")
+    status_sk = a4.selectbox("Status", ["Negeri", "Swasta"], key="input_status")
+
+    b1, b2 = st.columns([2, 1])
+    nama_sekolah = b1.text_input("Nama Satuan Pendidikan", key="input_sekolah")
+    kota = b2.text_input("Kota / Kabupaten (bebas)", key="input_kota", placeholder="Contoh: Bangkalan / Klaten")
+
+    alamat_sekolah = st.text_input("Alamat Lengkap Sekolah", key="input_alamat")
+
+    d1, d2, d3 = st.columns(3)
+    ks_nip = d1.text_input("Nama Kepala Sekolah / NIP", key="input_ks")
+    petugas = d2.text_input("Nama Pengawas / Tim Monev", key="input_petugas")
+    nip_jab = d3.text_input("NIP / Jabatan Petugas", key="input_nip_jab")
+
+st.markdown("### B. Pilih Standar Nasional Pendidikan (Skala 0–4)")
+cols = st.columns(4)
+for idx, snp in enumerate(SNP_LIST):
+    is_active = st.session_state.menu_aktif == snp
+    if cols[idx % 4].button(
+        snp,
+        type="primary" if is_active else "secondary",
+        use_container_width=True,
+        key=f"btn_snp_{idx}",
+    ):
+        st.session_state.menu_aktif = snp
+        st.rerun()
+
+n1, n2 = st.columns(2)
+if n1.button(
+    f"📊 {MENU_REKAP}",
+    type="primary" if st.session_state.menu_aktif == MENU_REKAP else "secondary",
+    use_container_width=True,
+):
+    st.session_state.menu_aktif = MENU_REKAP
+    st.rerun()
+
+if n2.button(
+    f"📘 {MENU_PEDOMAN}",
+    type="primary" if st.session_state.menu_aktif == MENU_PEDOMAN else "secondary",
+    use_container_width=True,
+):
+    st.session_state.menu_aktif = MENU_PEDOMAN
+    st.rerun()
+
+now_dt = datetime.now()
+ident = {
+    "Tahun Pelajaran": tp.strip() or "-",
+    "Kota": kota.strip() or "",
+    "NPSN": npsn.strip() or "-",
+    "Jenjang": jenjang,
+    "Status": status_sk,
+    "Nama Satuan Pendidikan": nama_sekolah.strip() or "-",
+    "Alamat Lengkap Sekolah": alamat_sekolah.strip() or "-",
+    "Nama Kepala Sekolah / NIP": ks_nip.strip() or "-",
+    "Nama Pengawas / Tim Monev": petugas.strip() or "-",
+    "NIP / Jabatan Petugas": nip_jab.strip() or "-",
+    "Hari / Tanggal Pemantauan": format_tanggal_indonesia(now_dt),
+}
+
+with st.expander("Panduan Rubrik Skor (0–4)"):
+    for k, v in RUBRIK_SKOR.items():
+        st.write(f"**Skor {k}**: {v}")
+
+menu_aktif = st.session_state.menu_aktif
+
+with sqlite3.connect(DB_PATH) as conn:
+    df_db = pd.read_sql_query("SELECT * FROM pemantauan_8snp ORDER BY id DESC", conn)
+
+if "status_data" not in df_db.columns:
+    df_db["status_data"] = "Final"
+else:
+    df_db["status_data"] = df_db["status_data"].fillna("Final").replace("", "Final")
+
+if menu_aktif == MENU_PEDOMAN:
+    st.markdown("### 📘 Pedoman Penskoran Tiap SNP (0–4)")
+    snp_pedoman = st.selectbox("Pilih SNP untuk Melihat Kriteria Skor", SNP_LIST, key="pedoman_snp_select")
+    pedoman_map = get_pedoman_snp(snp_pedoman)
+    df_pedoman = pd.DataFrame(
+        [
+            {
+                "Skor": s,
+                "Ringkasan Rubrik": RUBRIK_SKOR.get(s, ""),
+                "Kriteria Bukti Fisik & Ketercapaian SNP": pedoman_map.get(s, ""),
+            }
+            for s in range(5)
+        ]
+    )
+    st.dataframe(df_pedoman, use_container_width=True, hide_index=True)
+
+    with st.expander("Daftar Butir Indikator & Bukti Dukung Rujukan SNP Ini"):
+        items_p = get_indikator_items(snp_pedoman)
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Kode": it["kode"],
+                        "Aspek / Indikator": it["indikator"],
+                        "Bukti Fisik Rujukan": it["bukti_dukung"],
+                    }
+                    for it in items_p
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+elif menu_aktif == MENU_REKAP:
+    st.markdown("### C. Rekapitulasi Hasil Pemantauan 8 SNP")
+    school_map = get_school_records(df_db)
+
+    if not school_map:
+        st.warning("Belum ada data sekolah tersimpan di database.")
+        selected_rec = None
+        target_npsn = npsn.strip()
+        sertakan_draft = False
+    else:
+        school_keys = list(school_map.keys())
+        default_idx = 0
+        if npsn.strip():
+            for i, k in enumerate(school_keys):
+                if k.startswith(f"{npsn.strip()} —"):
+                    default_idx = i
+                    break
+
+        col_sel, col_draft, col_sync = st.columns([3.5, 1.5, 1.5])
+        selected_school_key = col_sel.selectbox(
+            "Pilih Sekolah yang Akan Direkap / Diunduh",
+            school_keys,
+            index=default_idx,
+            key="export_school_select",
+        )
+        sertakan_draft = col_draft.checkbox("Sertakan Draft", value=False, key="rekap_include_draft")
+        selected_rec = school_map[selected_school_key]
+        col_sync.button(
+            "Muat Identitas Sekolah",
+            use_container_width=True,
+            on_click=apply_school_to_form,
+            args=(selected_rec,),
+        )
+        target_npsn = str(selected_rec.get("npsn") or "").strip()
+
+    latest_by_snp: dict[str, dict] = {}
+    if not df_db.empty:
+        filt = df_db[df_db["npsn"].astype(str).str.strip() == target_npsn] if target_npsn else df_db
+        if not sertakan_draft:
+            filt = filt[filt["status_data"].astype(str).str.upper() != "DRAFT"]
+        for _, r in filt.iterrows():
+            s_name = r["snp"]
+            if s_name in SNP_LIST and s_name not in latest_by_snp:
+                latest_by_snp[s_name] = dict(r)
+
+    ident_export = {
+        "Tahun Pelajaran": (selected_rec.get("tahun_pelajaran") if selected_rec else "") or ident["Tahun Pelajaran"],
+        "Kota": (selected_rec.get("kota") if selected_rec else "") or ident["Kota"],
+        "NPSN": target_npsn or ident["NPSN"],
+        "Jenjang": (selected_rec.get("jenjang") if selected_rec else "") or ident["Jenjang"],
+        "Status": (selected_rec.get("status_sekolah") if selected_rec else "") or ident["Status"],
+        "Nama Satuan Pendidikan": (selected_rec.get("nama_sekolah") if selected_rec else "") or ident["Nama Satuan Pendidikan"],
+        "Alamat Lengkap Sekolah": (selected_rec.get("alamat_sekolah") if selected_rec else "") or ident["Alamat Lengkap Sekolah"],
+        "Nama Kepala Sekolah / NIP": (selected_rec.get("kepala_sekolah_nip") if selected_rec else "") or ident["Nama Kepala Sekolah / NIP"],
+        "Nama Pengawas / Tim Monev": (selected_rec.get("petugas") if selected_rec else "") or ident["Nama Pengawas / Tim Monev"],
+        "NIP / Jabatan Petugas": (selected_rec.get("nip_jabatan") if selected_rec else "") or ident["NIP / Jabatan Petugas"],
+        "Hari / Tanggal Pemantauan": ident["Hari / Tanggal Pemantauan"],
+    }
+
+    rekap_rows = []
+    all_detail_rows = []
+    total_per = 0
+
+    for idx_s, s_name in enumerate(SNP_LIST, start=1):
+        rec = latest_by_snp.get(s_name)
+        per = int(rec["skor_perolehan"]) if rec else 0
+        total_per += per
+        pct = (per / SKOR_MAKS_PER_SNP) * 100.0
+        status_label = str(rec.get("status_data") or "Final") if rec else "Belum Ada"
+        rekap_rows.append(
+            {
+                "No": idx_s,
+                "Komponen Standar Nasional Pendidikan": s_name,
+                "Status Data": status_label,
+                "Skor Maksimal": SKOR_MAKS_PER_SNP,
+                "Skor Perolehan": per,
+                "Persentase (%)": round(pct, 1),
+                "snp": s_name,
+                "skor_perolehan": per,
+            }
+        )
+        if rec:
+            try:
+                d_rows = json.loads(rec.get("detail_json") or "[]")
+            except json.JSONDecodeError:
+                d_rows = []
+            for dr in d_rows:
+                all_detail_rows.append({"SNP": s_name, **dr})
+
+    df_rekap_ui = pd.DataFrame(
+        [
+            {k: v for k, v in r.items() if k not in {"snp", "skor_perolehan"}}
+            for r in rekap_rows
+        ]
+    )
+    st.dataframe(df_rekap_ui, use_container_width=True, hide_index=True)
+
+    nilai_akhir = (total_per / TOTAL_SKOR_MAKS) * 100.0
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Skor Perolehan", f"{total_per} / {TOTAL_SKOR_MAKS}")
+    m2.metric("Nilai Akhir", f"{nilai_akhir:.1f}%")
+    m3.metric("Kategori Mutu", kategori_mutu(nilai_akhir))
+
+    st.markdown("### D. Kesimpulan, Kekuatan Utama, dan Rekomendasi Tindak Lanjut")
+    default_kuat = str(selected_rec.get("kekuatan") or "") if selected_rec else ""
+    default_lemah = str(selected_rec.get("kelemahan") or "") if selected_rec else ""
+    default_rek = str(selected_rec.get("rekomendasi") or "") if selected_rec else ""
+
+    kekuatan = st.text_area("1. Kekuatan Utama Satuan Pendidikan", value=default_kuat, key="input_kuat", height=80)
+    kelemahan = st.text_area("2. Aspek yang Perlu Ditingkatkan", value=default_lemah, key="input_lemah", height=80)
+    rekomendasi = st.text_area("3. Rekomendasi Tindak Lanjut & Target Waktu Perbaikan", value=default_rek, key="input_rek", height=80)
+    kesimpulan = {"kekuatan": kekuatan, "kelemahan": kelemahan, "rekomendasi": rekomendasi}
+
+    df_det_exp = pd.DataFrame(all_detail_rows) if all_detail_rows else pd.DataFrame(
+        columns=["SNP", "Kode", "Aspek / Indikator Pemantauan", "Bukti Fisik Rujukan", "Skor", "Catatan Temuan", "Tautan Bukti", "Status Tautan"]
+    )
+    e1, e2 = st.columns(2)
+    e1.download_button(
+        "📊 Download Instrumen Lengkap Excel (.xlsx)",
+        data=to_excel_bytes(ident_export, df_rekap_ui, df_det_exp, kesimpulan),
+        file_name=f"Instrumen_8SNP_{(target_npsn or 'sekolah')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+    e2.download_button(
+        "📄 Download Instrumen Lengkap Word (.docx)",
+        data=to_docx_bytes(ident_export, rekap_rows, all_detail_rows, kesimpulan),
+        file_name=f"Instrumen_8SNP_{(target_npsn or 'sekolah')}.docx",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        use_container_width=True,
+    )
+else:
+    items = get_indikator_items(menu_aktif)
+    st.markdown(f"### {menu_aktif} ({len(items)} Butir • Maks. {SKOR_MAKS_PER_SNP})")
+
+    with st.expander("Lihat Pedoman Penskoran (0–4) untuk SNP Ini"):
+        pedoman_aktif = get_pedoman_snp(menu_aktif)
+        for s_val in range(5):
+            st.write(f"**Skor {s_val}** ({RUBRIK_SKOR.get(s_val, '')}): {pedoman_aktif.get(s_val, '')}")
+
+    rows_db = []
+
+    for i, entry in enumerate(items, start=1):
+        kode = entry["kode"]
+        indikator = entry["indikator"]
+        bukti_rujukan = entry["bukti_dukung"]
+        placeholder_cat = ringkas_contoh_bukti(bukti_rujukan)
+
+        c_kiri, c_skor, c_kanan = st.columns([4.5, 1.4, 4.1])
+        with c_kiri:
+            st.markdown(f"**{kode}.** {indikator}")
+            st.caption(f"Bukti fisik rujukan: {bukti_rujukan}")
+
+        skor = c_skor.selectbox("Skor (0–4)", [0, 1, 2, 3, 4], index=0, key=f"skor_{menu_aktif}_{i}")
+        with c_kanan:
+            catatan = st.text_input("Catatan Temuan", key=f"cat_{menu_aktif}_{i}", placeholder=placeholder_cat)
+            tautan = st.text_input("Tautan Bukti", key=f"link_{menu_aktif}_{i}", placeholder="https://drive.google.com/...")
+            t_clean = tautan.strip()
+            if t_clean:
+                if t_clean.startswith(("https://", "http://")):
+                    st.markdown(f"[🔗 Buka Tautan Bukti]({t_clean})")
+                    status_t = "Valid"
+                else:
+                    st.caption("⚠️ Awali tautan dengan `https://` atau `http://`.")
+                    status_t = "Perlu Cek"
+            else:
+                status_t = "Kosong"
+
+        rows_db.append(
+            {
+                "Kode": kode,
+                "Aspek / Indikator Pemantauan": indikator,
+                "Bukti Fisik Rujukan": bukti_rujukan,
+                "Skor": skor,
+                "Catatan Temuan": catatan.strip(),
+                "Tautan Bukti": t_clean,
+                "Status Tautan": status_t,
+            }
+        )
+        st.divider()
+
+    skor_perolehan = sum(r["Skor"] for r in rows_db)
+    pct_snp = (skor_perolehan / SKOR_MAKS_PER_SNP) * 100.0
+    m1, m2 = st.columns(2)
+    m1.metric("Skor Perolehan SNP", f"{skor_perolehan} / {SKOR_MAKS_PER_SNP}")
+    m2.metric("Persentase SNP", f"{pct_snp:.1f}%")
+
+    b_draft, b_final = st.columns(2)
+    label_final = "💾 Update & Finalkan" if st.session_state.edit_id else "💾 Simpan Permanen"
+    klik_draft = b_draft.button("📝 Simpan Draft", use_container_width=True)
+    klik_final = b_final.button(label_final, type="primary", use_container_width=True)
+
+    if klik_draft or klik_final:
+        if not npsn.strip() or not nama_sekolah.strip():
+            st.warning("Isi minimal **NPSN** dan **Nama Satuan Pendidikan**.")
+        else:
+            status_simpan = "Draft" if klik_draft else "Final"
+            is_update = st.session_state.edit_id is not None
+            simpan_pemantauan(
+                status_data=status_simpan,
+                tgl_str=now_dt.strftime("%Y-%m-%d %H:%M"),
+                tp_val=tp.strip(),
+                kota_val=kota.strip(),
+                npsn_val=npsn.strip(),
+                jenjang_val=jenjang,
+                status_sk_val=status_sk,
+                sekolah_val=nama_sekolah.strip(),
+                alamat_val=alamat_sekolah.strip(),
+                ks_val=ks_nip.strip(),
+                petugas_val=petugas.strip(),
+                nip_jab_val=nip_jab.strip(),
+                snp_val=menu_aktif,
+                skor_total=skor_perolehan,
+                pct_val=pct_snp,
+                kat_val=kategori_mutu(pct_snp),
+                rows_payload=rows_db,
+            )
+            if is_update:
+                st.success(f"Data pemantauan berhasil diperbarui sebagai **{status_simpan}**.")
+            else:
+                st.success(f"{menu_aktif} tersimpan sebagai **{status_simpan}**.")
+            st.rerun()
+
+st.markdown("### Riwayat & Draft Tersimpan Permanen")
+if not df_db.empty:
+    hist_school_map = get_school_records(df_db)
+    hist_filter_opts = ["Semua Sekolah"] + list(hist_school_map.keys())
+    f_col1, f_col2 = st.columns([3, 1.5])
+    selected_hist_filter = f_col1.selectbox("Filter Riwayat per Sekolah", hist_filter_opts, key="hist_school_filter")
+    selected_status_filter = f_col2.selectbox("Filter Status", ["Semua", "Draft", "Final"], key="hist_status_filter")
+
+    if selected_hist_filter == "Semua Sekolah":
+        df_hist_filtered = df_db.copy()
+    else:
+        filt_npsn = str(hist_school_map[selected_hist_filter].get("npsn") or "").strip()
+        df_hist_filtered = df_db[df_db["npsn"].astype(str).str.strip() == filt_npsn].copy()
+
+    if selected_status_filter != "Semua":
+        df_hist_filtered = df_hist_filtered[
+            df_hist_filtered["status_data"].astype(str).str.casefold() == selected_status_filter.casefold()
+        ].copy()
+
+    if df_hist_filtered.empty:
+        st.info("Tidak ada data yang cocok dengan filter yang dipilih.")
+    else:
+        cols_show = [
+            "id", "tanggal", "tahun_pelajaran", "npsn", "nama_sekolah", "petugas",
+            "snp", "status_data", "skor_perolehan", "skor_maks", "persen",
+        ]
+        df_view = df_hist_filtered[cols_show].copy()
+        df_view.insert(0, "No", range(1, len(df_view) + 1))
+        st.dataframe(df_view.drop(columns=["id"]), use_container_width=True, hide_index=True)
+
+        opts = {
+            f"ID #{int(r.id)} | [{r.status_data}] | {r.tanggal} | {r.npsn} - {r.nama_sekolah} | {r.snp} ({int(r.skor_perolehan)}/{int(r.skor_maks)})": int(r.id)
+            for r in df_hist_filtered.itertuples(index=False)
+        }
+        sel_label = st.selectbox("Pilih entri riwayat / draft", list(opts.keys()), key="sel_hist")
+        sel_id = opts[sel_label]
+
+        c_ed, c_pin, c_del = st.columns([2, 3, 2])
+        c_ed.button("✏️ Edit / Lanjutkan", use_container_width=True, on_click=queue_record_for_edit, args=(sel_id,))
+        pin_in = c_pin.text_input("Password Hapus", type="password", key="pin_del", label_visibility="collapsed", placeholder="Password hapus")
+        if c_del.button("🗑️ Hapus Data Terpilih", use_container_width=True):
+            if pin_in != DELETE_PASSWORD:
+                st.error("Password salah.")
+            else:
+                with sqlite3.connect(DB_PATH) as conn:
+                    conn.execute("DELETE FROM pemantauan_8snp WHERE id=?", (sel_id,))
+                if st.session_state.edit_id == sel_id:
+                    st.session_state.edit_id = None
+                    st.session_state.edit_status_data = "Final"
+                st.success(f"ID #{sel_id} dihapus.")
+                st.rerun()
+else:
+    st.caption("Belum ada data tersimpan.")
+
+st.divider()
+st.markdown(f"<div style='text-align:center;color:#64748B;font-size:0.8rem;padding:4px 0 12px;'>{APP_CREDIT}</div>", unsafe_allow_html=True)
