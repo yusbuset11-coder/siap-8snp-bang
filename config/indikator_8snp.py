@@ -295,6 +295,297 @@ INSTRUMEN_8SNP = {
     ],
 }
 
+RUBRIK_INDIKATOR = {
+    # 1. STANDAR ISI (1.1 - 1.5)
+    "1.1": {
+        0: "Tidak ada dokumen KOSP/KTSP maupun SK Tim Pengembang Kurikulum.",
+        1: "Hanya draf/arsip lama; belum disahkan atau tidak sesuai tahun pelajaran berjalan.",
+        2: "Dokumen sah ada, tetapi SK tim, berita acara, atau daftar hadir penyusunan belum lengkap.",
+        3: "Dokumen sah dan tim pengembang terdokumentasi, namun peninjauan berbasis evaluasi masih terbatas.",
+        4: "Dokumen lengkap, disahkan pihak berwenang, melibatkan pemangku kepentingan, dan direviu berkala.",
+    },
+    "1.2": {
+        0: "Struktur kurikulum dan pembagian jam pelajaran tidak tersedia.",
+        1: "Struktur belum memuat intrakurikuler, kokurikuler, dan ekstrakurikuler secara jelas.",
+        2: "Memuat ketiganya, tetapi alokasi waktu belum sesuai regulasi pada sebagian rombel/jurusan.",
+        3: "Sesuai regulasi untuk mayoritas rombel/konsentrasi keahlian, dengan catatan penyesuaian kecil.",
+        4: "Seluruh alokasi intrakurikuler, kokurikuler (P5/projek), dan ekstrakurikuler sesuai regulasi dan jadwal.",
+    },
+    "1.3": {
+        0: "Kalender pendidikan sekolah tidak tersedia.",
+        1: "Kalender pendidikan belum mengacu pada kalender dinas atau tidak memuat rincian hari efektif.",
+        2: "Mengacu kalender dinas, tetapi pemetaan pekan efektif/jeda/ujian belum seragam antar-tingkat.",
+        3: "Lengkap dan relevan untuk mayoritas tingkat, namun pembaruan saat perubahan jadwal masih lambat.",
+        4: "Lengkap, disahkan, selaras dengan kalender dinas, dan menjadi rujukan baku penyusunan jadwal/KBM.",
+    },
+    "1.4": {
+        0: "Dokumen CP/ATP/silabus tidak tersedia untuk mata pelajaran/konsentrasi.",
+        1: "Hanya sebagian kecil mapel yang memiliki dokumen lama tanpa penyesuaian.",
+        2: "Tersedia untuk sebagian besar mapel, tetapi keselarasan rumusan capaian dan alur masih perlu perbaikan.",
+        3: "Lengkap dan selaras pada mayoritas mapel/rombel, namun integrasi muatan lokal/vokasi masih terbatas.",
+        4: "Lengkap, mutakhir, selaras lintas mapel/konsentrasi, dan terdokumentasi dengan baik.",
+    },
+    "1.5": {
+        0: "Tidak ada dokumen muatan lokal atau penyelarasan kurikulum vokasi/DUDIKA.",
+        1: "Hanya wacana/arsip lama tanpa kesepakatan atau bukti keterlibatan pihak terkait.",
+        2: "Ada dokumen/MoU/catatan penyelarasan, tetapi implementasi pada mapel/projek masih parsial.",
+        3: "Diterapkan pada mayoritas konsentrasi/kelas, namun dokumentasi umpan balik DUDIKA belum rutin.",
+        4: "Terintegrasi sah, relevan dengan kebutuhan lokal/DUDIKA, terdokumentasi, dan dievaluasi berkala.",
+    },
+    # 2. STANDAR PROSES (2.1 - 2.5)
+    "2.1": {
+        0: "Tidak ada dokumen perencanaan pembelajaran (modul ajar/RPP) yang terdokumentasi.",
+        1: "Hanya sebagian kecil guru yang memiliki draf perencanaan tanpa telaah.",
+        2: "Sebagian besar guru memiliki perencanaan, tetapi komponen tujuan, langkah, dan asesmen belum utuh.",
+        3: "Perencanaan lengkap dan relevan pada mayoritas guru, dengan variasi kualitas penelaahan.",
+        4: "Seluruh guru memiliki perencanaan terstruktur, terdokumentasi, selaras CP/ATP, dan ditelaah berkala.",
+    },
+    "2.2": {
+        0: "Tidak ada bukti pelaksanaan pembelajaran aktif/interaktif maupun jurnal mengajar.",
+        1: "Jurnal/bukti mengajar sangat terbatas dan didominasi pola satu arah.",
+        2: "Pembelajaran berjalan, tetapi keterlibatan aktif murid/diskusi/praktik baru tampak di sebagian kelas.",
+        3: "Pembelajaran aktif dan terarah pada mayoritas kelas, namun pemanfaatan media/TIK belum merata.",
+        4: "Pembelajaran berpusat pada murid, interaktif, kontekstual, dan memadukan media/TIK secara efektif.",
+    },
+    "2.3": {
+        0: "Tidak ada pengelolaan kelas, tata tertib pembelajaran, maupun catatan pendampingan.",
+        1: "Pengelolaan kelas belum konsisten; gangguan disiplin masih sering menghambat KBM.",
+        2: "Aturan kelas ada dan diterapkan sebagian, tetapi penanganan perbedaan kebutuhan belajar masih terbatas.",
+        3: "Suasana belajar kondusif dan tertib di mayoritas kelas, dengan diferensiasi yang cukup konsisten.",
+        4: "Lingkungan belajar aman, inklusif, tertib, serta mengakomodasi diferensiasi kebutuhan belajar siswa.",
+    },
+    "2.4": {
+        0: "Tidak ada program, instrumen, maupun laporan supervisi akademik kepala sekolah/tim.",
+        1: "Observasi hanya dilakukan insidental tanpa program atau instrumen yang jelas.",
+        2: "Supervisi berjalan pada sebagian guru, tetapi jadwal dan dokumentasi laporannya belum lengkap.",
+        3: "Supervisi akademik terlaksana berkala pada mayoritas guru dengan dokumen yang cukup tertib.",
+        4: "Program, pelaksanaan, dan laporan supervisi akademik berjalan sistematis, terjadwal, dan terdokumentasi.",
+    },
+    "2.5": {
+        0: "Tidak ada tindak lanjut hasil supervisi akademik, umpan balik, maupun kegiatan Kombel.",
+        1: "Catatan umpan balik sangat minim dan belum mengarah pada perbaikan KBM.",
+        2: "Tindak lanjut dilakukan pada sebagian guru, tetapi dokumentasi coaching/Kombel belum rapi.",
+        3: "Umpan balik dan aktivitas Kombel berjalan cukup konsisten dengan catatan perbaikan yang terukur.",
+        4: "Siklus umpan balik, coaching, dan Kombel terdokumentasi penuh serta berdampak nyata pada mutu KBM.",
+    },
+    # 3. STANDAR KOMPETENSI LULUSAN (SKL) (3.1 - 3.5)
+    "3.1": {
+        0: "Tidak ada program penguatan karakter, budaya positif, maupun integrasi profil lulusan.",
+        1: "Kegiatan karakter sangat terbatas/insidental tanpa keterkaitan dengan intrakurikuler/kokurikuler.",
+        2: "Program berjalan pada sebagian kegiatan, tetapi dokumentasi pembiasaan dan proyek belum merata.",
+        3: "Penguatan karakter dan profil lulusan terintegrasi baik pada mayoritas kelas/kegiatan.",
+        4: "Budaya positif dan karakter terinternalisasi kuat, terintegrasi penuh, serta terdokumentasi berkelanjutan.",
+    },
+    "3.2": {
+        0: "Tidak ada program literasi dan numerasi maupun pemanfaatan Rapor Pendidikan.",
+        1: "Kegiatan baca/hitung sangat terbatas tanpa pemetaan capaian atau tindak lanjut.",
+        2: "Program berjalan sebagian, tetapi keterkaitan dengan indikator Rapor Pendidikan belum jelas.",
+        3: "Program literasi-numerasi terarah berbasis Rapor Pendidikan dengan hasil yang cukup konsisten.",
+        4: "Program literasi-numerasi terstruktur, berbasis Rapor Pendidikan, termonitor, dan menunjukkan peningkatan.",
+    },
+    "3.3": {
+        0: "Tidak ada data atau rekap prestasi akademik maupun nonakademik peserta didik.",
+        1: "Dokumentasi prestasi sangat minim dan tidak terverifikasi bukti.",
+        2: "Ada beberapa capaian di tingkat sekolah/lokal, tetapi pembinaan dan arsip sertifikat belum rapi.",
+        3: "Prestasi terdokumentasi baik di tingkat lokal/regional dengan pembinaan yang cukup terarah.",
+        4: "Prestasi konsisten dan terdokumentasi lengkap hingga tingkat regional/nasional/internasional.",
+    },
+    "3.4": {
+        0: "Tidak ada bukti praktik/proyek, portofolio karya, maupun laporan PKL/keterampilan lulusan.",
+        1: "Dokumentasi keterampilan sangat terbatas dan belum mencerminkan kolaborasi/berpikir kritis.",
+        2: "Praktik/proyek/PKL berjalan pada sebagian rombel, tetapi penilaian portofolio belum seragam.",
+        3: "Keterampilan berpikir kritis, kolaborasi, dan komunikasi terfasilitasi baik pada mayoritas murid.",
+        4: "Portofolio, proyek, dan PKL terstandar, terdokumentasi lengkap, serta selaras standar kompetensi.",
+    },
+    "3.5": {
+        0: "Tidak ada penelusuran tamatan (tracer study) maupun rekap data kelanjutan/kebekerjaan.",
+        1: "Data lulusan sangat minim dan tidak dimanfaatkan untuk evaluasi sekolah.",
+        2: "Tracer study dilakukan sebagian, tetapi cakupan responden dan pemetaannya masih rendah.",
+        3: "Tracer study terdokumentasi cukup baik dengan pemetaan studi lanjut/kerja/wirausaha.",
+        4: "Tracer study komprehensif, mutakhir, terverifikasi, dan menjadi dasar perbaikan kurikulum/BKK.",
+    },
+    # 4. STANDAR PENDIDIK DAN TENAGA KEPENDIDIKAN (PTK) (4.1 - 4.5)
+    "4.1": {
+        0: "Tidak ada data kualifikasi akademik pendidik maupun kesesuaian penugasan.",
+        1: "Data tidak mutakhir; banyak guru belum memenuhi kualifikasi S1/D4 atau tidak sesuai mapel.",
+        2: "Mayoritas memenuhi kualifikasi dasar, tetapi masih ada kekurangan kesesuaian pada mapel/kejuruan tertentu.",
+        3: "Kualifikasi dan kesesuaian penugasan baik pada mayoritas pendidik dengan arsip yang cukup lengkap.",
+        4: "Seluruh pendidik memenuhi kualifikasi dan kesesuaian penugasan, data mutakhir dan terverifikasi.",
+    },
+    "4.2": {
+        0: "Tidak ada data kepemilikan sertifikat pendidik maupun sertifikat kompetensi keahlian.",
+        1: "Bukti sertifikasi sangat terbatas dan belum dipetakan per mapel/konsentrasi.",
+        2: "Sebagian guru memiliki serdik/sertifikat kompetensi, tetapi distribusi antar-jurusan belum merata.",
+        3: "Kepemilikan sertifikasi cukup baik pada mayoritas pendidik dengan rencana pengembangan yang jelas.",
+        4: "Kepemilikan serdik dan sertifikat kompetensi tinggi, relevan, serta terpetakan optimal.",
+    },
+    "4.3": {
+        0: "Tidak ada SK pembagian tugas mengajar maupun rekap rasio/beban JP pendidik.",
+        1: "Pembagian tugas tidak merata; banyak pelanggaran ketentuan beban kerja/JP.",
+        2: "SK tersedia, tetapi rasio atau penyesuaian beban mengajar pada beberapa mapel masih perlu perbaikan.",
+        3: "Rasio dan pembagian beban mengajar sesuai ketentuan pada mayoritas pendidik.",
+        4: "Rasio, jadwal, dan beban mengajar proporsional, sesuai regulasi, dan terdokumentasi rapi.",
+    },
+    "4.4": {
+        0: "Tidak ada tenaga kependidikan maupun SK/uraian tugas tendik.",
+        1: "Kekurangan tendik sangat berdampak pada administrasi, pustaka, lab, atau keamanan/kebersihan.",
+        2: "Sebagian fungsi tendik terpenuhi, tetapi perangkapan tugas masih tinggi pada unit tertentu.",
+        3: "Mayoritas fungsi tendik terpenuhi dan berjalan baik dengan pembagian tugas yang jelas.",
+        4: "Kebutuhan tendik terpenuhi lengkap sesuai bidang, terlatih, dan mendukung layanan prima.",
+    },
+    "4.5": {
+        0: "Tidak ada bukti keikutsertaan PTK dalam diklat, workshop, PMM, MGMP/MGBK, atau PKB.",
+        1: "Keaktifan PKB sangat rendah dan tidak memiliki sertifikat/catatan pengembangan diri.",
+        2: "Sebagian PTK aktif mengikuti kegiatan, tetapi diseminasi hasil pelatihan belum berjalan.",
+        3: "PKB aktif pada mayoritas PTK dengan bukti sertifikat dan laporan pengembangan diri.",
+        4: "PKB terencana, merata, terdokumentasi penuh, dan berdampak pada peningkatan mutu layanan.",
+    },
+    # 5. STANDAR SARANA DAN PRASARANA (5.1 - 5.5)
+    "5.1": {
+        0: "Tidak ada ruang kelas yang layak atau data kondisi/denah ruang tidak tersedia.",
+        1: "Banyak ruang kelas mengalami kerusakan berat atau tidak memenuhi standar dasar.",
+        2: "Ruang kelas tersedia, tetapi sebagian memerlukan perbaikan luas, pencahayaan, ventilasi, atau mebel.",
+        3: "Mayoritas ruang kelas layak, aman, terang, berventilasi baik, dan terinventarisasi.",
+        4: "Seluruh ruang kelas memenuhi standar kelayakan, kenyamanan, keselamatan, dan kapasitas.",
+    },
+    "5.2": {
+        0: "Tidak ada ruang perpustakaan maupun koleksi buku/layanan literasi.",
+        1: "Ruang/koleksi sangat terbatas, tidak terkelola, atau tidak ada catatan layanan.",
+        2: "Perpustakaan ada, tetapi koleksi buku teks/pengayaan belum lengkap atau kunjungan masih rendah.",
+        3: "Perpustakaan aktif dengan koleksi memadai, inventaris tertib, dan layanan literasi berjalan.",
+        4: "Perpustakaan lengkap, mutakhir, terkelola digital/tertib, dan menjadi pusat literasi aktif.",
+    },
+    "5.3": {
+        0: "Tidak ada laboratorium/bengkel praktik maupun daftar peralatan standar.",
+        1: "Peralatan sangat kurang/rusak sehingga menghambat praktikum peserta didik.",
+        2: "Lab/bengkel tersedia, tetapi rasio alat/bahan terhadap siswa atau jadwal pemanfaatan belum optimal.",
+        3: "Lab/bengkel berfungsi baik pada mayoritas kompetensi dengan inventaris dan jadwal yang cukup tertib.",
+        4: "Lab/bengkel lengkap, terkalibrasi/siap pakai, memenuhi rasio siswa, dan dikelola profesional.",
+    },
+    "5.4": {
+        0: "Tidak ada fasilitas sanitasi layak, UKS, tempat ibadah, maupun area olahraga.",
+        1: "Fasilitas penunjang sangat terbatas dan banyak yang tidak berfungsi/tidak higienis.",
+        2: "Fasilitas tersedia, tetapi kebersihan toilet/air bersih, perlengkapan UKS, atau perawatan belum merata.",
+        3: "Fasilitas penunjang bersih, berfungsi, dan terceklist rutin pada mayoritas unit.",
+        4: "Seluruh fasilitas sanitasi, UKS, ibadah, dan olahraga lengkap, higienis, aman, dan terawat.",
+    },
+    "5.5": {
+        0: "Tidak ada perlengkapan keselamatan (APAR/P3K/jalur evakuasi) maupun buku induk inventaris/KIB.",
+        1: "Inventaris/KIB tidak mutakhir dan perlengkapan K3 sangat minim/kedaluwarsa.",
+        2: "Sebagian K3 dan inventaris tersedia, tetapi pembaruan KIB atau penempatan rambu belum lengkap.",
+        3: "K3 berfungsi memadai dan buku induk inventaris/KIB cukup mutakhir.",
+        4: "Standar K3 diterapkan konsisten, rambu jelas, dan buku induk inventaris/KIB mutakhir serta teraudit.",
+    },
+    # 6. STANDAR PEMBIAYAAN (6.1 - 6.5)
+    "6.1": {
+        0: "Tidak ada dokumen RKAS/ARKAS maupun berita acara penyusunan.",
+        1: "RKAS disusun tanpa keterkaitan dengan Rapor Pendidikan atau minim partisipasi.",
+        2: "RKAS tersedia dan berbasis data sebagian, tetapi prioritas mutu belum terpetakan jelas.",
+        3: "RKAS/ARKAS partisipatif, selaras Rapor Pendidikan, dan terdokumentasi baik.",
+        4: "RKAS/ARKAS berbasis Rapor Pendidikan, partisipatif, disahkan tepat waktu, dan terukur.",
+    },
+    "6.2": {
+        0: "Tidak ada BKU, buku pembantu, maupun bukti pengelolaan dana BOS/BOP/sumber sah.",
+        1: "Pencatatan tidak lengkap dan banyak ketidaksesuaian dengan juknis/ketentuan.",
+        2: "BKU dan buku pembantu ada, tetapi rekonsiliasi atau ketepatan pos masih perlu perbaikan.",
+        3: "Pengelolaan dana tertib sesuai juknis pada mayoritas transaksi dengan pencatatan memadai.",
+        4: "Pengelolaan dana sepenuhnya sesuai juknis, akurat, terverifikasi, dan bebas temuan material.",
+    },
+    "6.3": {
+        0: "Tidak ada publikasi rencana maupun realisasi anggaran kepada warga sekolah/komite.",
+        1: "Informasi anggaran sangat tertutup atau hanya berupa arsip internal terbatas.",
+        2: "Publikasi dilakukan terbatas pada forum tertentu tanpa ringkasan yang mudah diakses.",
+        3: "Rencana dan realisasi anggaran dipublikasikan secara berkala kepada komite/warga sekolah.",
+        4: "Transparansi anggaran konsisten, terbuka, mudah diakses, dan terdokumentasi dengan baik.",
+    },
+    "6.4": {
+        0: "Tidak ada LPJ keuangan maupun bukti transaksi yang sah.",
+        1: "LPJ terlambat/tidak rapi dan banyak kuitansi/faktur/nota yang hilang.",
+        2: "LPJ tersedia, tetapi kelengkapan bukti pendukung pada beberapa pos masih parsial.",
+        3: "LPJ disusun tepat waktu dengan bukti transaksi sah pada mayoritas kegiatan.",
+        4: "LPJ lengkap, akurat, tepat waktu, lolos verifikasi, dan terarsip rapi.",
+    },
+    "6.5": {
+        0: "Tidak ada mekanisme pembebasan/keringanan biaya maupun data bantuan siswa kurang mampu.",
+        1: "Informasi keringanan tidak jelas dan tidak memiliki dasar/kriteria penetapan.",
+        2: "Keringanan/bantuan diberikan terbatas, tetapi pendataan dan SK/daftar penerima belum rapi.",
+        3: "Mekanisme keringanan jelas dan penyaluran bantuan/PIP terdokumentasi cukup baik.",
+        4: "Kebijakan keringanan inklusif, tepat sasaran, transparan, dan terdokumentasi lengkap.",
+    },
+    # 7. STANDAR PENGELOLAAN (7.1 - 7.5)
+    "7.1": {
+        0: "Tidak ada rumusan Visi, Misi, dan Tujuan yang terdokumentasi.",
+        1: "Visi-misi tersedia tetapi usang, tidak pernah ditinjau, atau tidak disosialisasikan.",
+        2: "Visi-misi jelas, tetapi sosialisasi dan keterkaitannya dengan program sekolah masih terbatas.",
+        3: "Visi-misi disosialisasikan baik dan ditinjau berkala bersama pemangku kepentingan.",
+        4: "Visi-misi tajam, partisipatif, terpublikasi luas, dan menjadi acuan nyata seluruh program.",
+    },
+    "7.2": {
+        0: "Tidak ada dokumen RKJM maupun RKT.",
+        1: "Dokumen hanya berupa draf lama tanpa keselarasan target tahunan.",
+        2: "RKJM dan RKT tersedia, tetapi indikator sasaran dan jadwal pelaksanaannya belum selaras.",
+        3: "RKJM dan RKT selaras dengan kebutuhan sekolah serta terdokumentasi dengan baik.",
+        4: "RKJM dan RKT terintegrasi penuh, berbasis evaluasi, termonitor, dan dievaluasi berkala.",
+    },
+    "7.3": {
+        0: "Tidak ada peraturan akademik, tata tertib, maupun SOP layanan sekolah.",
+        1: "Pedoman tidak mutakhir atau tidak dijalankan dalam operasional harian.",
+        2: "Sebagian SOP/tata tertib tersedia, tetapi konsistensi penerapan antar-unit masih rendah.",
+        3: "Pedoman dan SOP dijalankan cukup konsisten pada mayoritas layanan administrasi/akademik.",
+        4: "Pedoman dan SOP mutakhir, dipatuhi seluruh warga sekolah, dan ditinjau berkala.",
+    },
+    "7.4": {
+        0: "Tidak ada pengelolaan SIM sekolah (Dapodik, e-Rapor, sistem administrasi).",
+        1: "Pembaruan data sering terlambat dan banyak inkonsistensi antar-aplikasi.",
+        2: "SIM berjalan sebagian, tetapi sinkronisasi dan validasi data belum rutin.",
+        3: "Dapodik, e-Rapor, dan sistem informasi dikelola mutakhir dan cukup tertib.",
+        4: "SIM terkelola terintegrasi, valid, mutakhir, aman, dan mendukung pengambilan keputusan.",
+    },
+    "7.5": {
+        0: "Tidak ada kemitraan dengan Komite, orang tua, instansi, maupun DUDIKA.",
+        1: "Komunikasi sangat terbatas tanpa SK komite, MoU, atau catatan pertemuan.",
+        2: "Ada kerja sama/komite, tetapi keterlibatan aktif dalam program sekolah/PKL masih terbatas.",
+        3: "Kemitraan aktif dan terdokumentasi dengan komite, wali murid, serta mitra relevan.",
+        4: "Kemitraan strategis berkelanjutan (termasuk DUDIKA) dengan bukti MoU, rapat, dan dampak nyata.",
+    },
+    # 8. STANDAR PENILAIAN PENDIDIKAN (8.1 - 8.5)
+    "8.1": {
+        0: "Tidak ada kisi-kisi, instrumen asesmen formatif/sumatif, maupun rubrik penilaian.",
+        1: "Instrumen sangat terbatas dan banyak yang tidak selaras dengan tujuan pembelajaran.",
+        2: "Instrumen tersedia pada sebagian mapel, tetapi rubrik penskoran belum merata.",
+        3: "Kisi-kisi, instrumen, dan rubrik selaras tujuan pembelajaran pada mayoritas mapel.",
+        4: "Instrumen dan rubrik lengkap, valid, selaras tujuan pembelajaran, dan ditelaah berkala.",
+    },
+    "8.2": {
+        0: "Tidak ada bukti penilaian pengetahuan, keterampilan/praktik, maupun sikap/karakter.",
+        1: "Penilaian didominasi satu teknik saja tanpa instrumen observasi/praktik.",
+        2: "Tiga aspek mulai dinilai, tetapi variasi teknik dan dokumentasinya belum merata.",
+        3: "Pengetahuan, keterampilan, dan sikap dinilai bervariasi dan terdokumentasi baik.",
+        4: "Penilaian komprehensif, berimbang, objektif, dan terdokumentasi pada seluruh rombel.",
+    },
+    "8.3": {
+        0: "Tidak ada analisis hasil asesmen maupun pemetaan ketercapaian tujuan pembelajaran.",
+        1: "Analisis sangat minim dan tidak memuat rincian per indikator/siswa.",
+        2: "Analisis dilakukan pada sebagian mapel, tetapi pemanfaatan pemetaannya belum konsisten.",
+        3: "Analisis hasil asesmen berjalan teratur pada mayoritas mapel untuk memetakan capaian.",
+        4: "Analisis sistematis, akurat, dan menjadi dasar langsung perencanaan remedial/pengayaan.",
+    },
+    "8.4": {
+        0: "Tidak ada program maupun bukti pelaksanaan remedial dan pengayaan.",
+        1: "Tindak lanjut hanya berupa catatan informal tanpa jadwal atau daftar hadir.",
+        2: "Remedial/pengayaan berjalan pada sebagian mapel, tetapi evaluasi hasilnya belum terdokumentasi.",
+        3: "Program remedial dan pengayaan terlaksana cukup konsisten berdasarkan analisis hasil.",
+        4: "Remedial dan pengayaan terstruktur, terdokumentasi penuh, dan terukur peningkatannya.",
+    },
+    "8.5": {
+        0: "Tidak ada pelaporan hasil belajar (Rapor/leger) maupun komunikasi ke orang tua/wali.",
+        1: "Pelaporan sering terlambat atau arsip leger/tanda terima tidak lengkap.",
+        2: "Rapor tersampaikan, tetapi dokumentasi komunikasi/umpan balik ke wali murid masih terbatas.",
+        3: "Pelaporan objektif, tepat waktu, dan terdokumentasi baik pada mayoritas tingkat.",
+        4: "Pelaporan transparan, akurat, tepat waktu, disertai komunikasi aktif dan arsip tanda terima lengkap.",
+    },
+}
+
 
 def get_indikator_items(snp: str) -> list[dict]:
     raw = INSTRUMEN_8SNP.get(snp, [])
@@ -311,6 +602,16 @@ def get_indikator_items(snp: str) -> list[dict]:
 def get_pedoman_snp(snp: str) -> dict[int, str]:
     pedoman = PEDOMAN_PENSKORAN_SNP.get(snp, {})
     return {s: str(pedoman.get(s, RUBRIK_SKOR.get(s, ""))) for s in range(5)}
+
+
+def get_pedoman_indikator(kode: str, snp: str = "") -> dict[int, str]:
+    kode_clean = str(kode or "").strip()
+    rubrik_butir = RUBRIK_INDIKATOR.get(kode_clean)
+    if rubrik_butir:
+        return {s: str(rubrik_butir.get(s, RUBRIK_SKOR.get(s, ""))) for s in range(5)}
+    if snp:
+        return get_pedoman_snp(snp)
+    return {s: str(RUBRIK_SKOR.get(s, "")) for s in range(5)}
 
 
 def ringkas_contoh_bukti(bukti_dukung: str, max_len: int = 75) -> str:
