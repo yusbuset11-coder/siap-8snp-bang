@@ -20,6 +20,7 @@ from config.indikator_8snp import (
     RUBRIK_SKOR,
     SNP_LIST,
     get_indikator_items,
+    get_pedoman_indikator,
     get_pedoman_snp,
     ringkas_contoh_bukti,
 )
@@ -947,22 +948,14 @@ if menu_aktif == MENU_PEDOMAN:
     )
     st.dataframe(df_pedoman, use_container_width=True, hide_index=True)
 
-    with st.expander("Daftar Butir Indikator & Bukti Dukung Rujukan SNP Ini"):
+    with st.expander("Daftar Butir Indikator, Bukti Dukung & Pedoman Skor (0–4)"):
         items_p = get_indikator_items(snp_pedoman)
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "Kode": it["kode"],
-                        "Aspek / Indikator": it["indikator"],
-                        "Bukti Fisik Rujukan": it["bukti_dukung"],
-                    }
-                    for it in items_p
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
+        for it in items_p:
+            with st.expander(f"{it['kode']}. {it['indikator']}", expanded=False):
+                st.caption(f"Bukti fisik rujukan: {it['bukti_dukung']}")
+                ped_butir = get_pedoman_indikator(it["kode"], snp_pedoman)
+                for s_val in range(5):
+                    st.write(f"**Skor {s_val}:** {ped_butir.get(s_val, '')}")
 elif menu_aktif == MENU_REKAP:
     st.markdown("### C. Rekapitulasi Hasil Pemantauan 8 SNP")
     school_map = get_school_records(df_db)
@@ -1115,6 +1108,10 @@ else:
         with c_kiri:
             st.markdown(f"**{kode}.** {indikator}")
             st.caption(f"Bukti fisik rujukan: {bukti_rujukan}")
+            with st.expander(f"Pedoman Penskoran {kode}", expanded=False):
+                ped_butir = get_pedoman_indikator(kode, menu_aktif)
+                for s_val in range(5):
+                    st.caption(f"**Skor {s_val}:** {ped_butir.get(s_val, '')}")
 
         skor = c_skor.selectbox("Skor (0–4)", [0, 1, 2, 3, 4], index=0, key=f"skor_{menu_aktif}_{i}")
         with c_kanan:
@@ -1242,3 +1239,8 @@ else:
 
 st.divider()
 st.markdown(f"<div style='text-align:center;color:#64748B;font-size:0.8rem;padding:4px 0 12px;'>{APP_CREDIT}</div>", unsafe_allow_html=True)
+```[cite: 13]
+
+### Langkah Singkat Sebelum *Push*
+* Pastikan `config/indikator_8snp.py` sudah memuat `RUBRIK_INDIKATOR` dan fungsi `get_pedoman_indikator(kode, snp="")`.
+* Simpan `app.py` (`Ctrl+S`), *commit/push* ke GitHub, lalu *reboot* di Streamlit Community Cloud bila perlu.
