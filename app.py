@@ -31,7 +31,7 @@ DB_PATH = "data/instrumen_8snp.db"
 MENU_REKAP = "C. Rekapitulasi & Kesimpulan (D)"
 MENU_PEDOMAN = "Pedoman Penskoran 8 SNP"
 JENJANG_OPTIONS = ["SMK", "SMA", "SLB"]
-DELETE_PASSWORD = os.getenv("SIAP_8SNP_DELETE_PIN", "Lilis1512")
+DELETE_PASSWORD = os.getenv("SIAP_8SNP_DELETE_PIN", "admin123")
 APP_CREDIT = os.getenv(
     "SIAP_8SNP_CREDIT",
     "Dikembangkan oleh Yustinus Budi Setyanta — PS Cabdin Bangkalan",
@@ -58,6 +58,126 @@ def kategori_mutu(nilai_akhir: float) -> str:
     if nilai_akhir >= 56:
         return "56–70 (Cukup)"
     return "< 56 (Kurang)"
+
+
+def _fmt_pct_id(val: float) -> str:
+    return f"{val:.1f}%".replace(".", ",")
+
+
+def generate_kesimpulan_otomatis(
+    rekap_rows: list[dict],
+    all_detail_rows: list[dict],
+    tahun_pelajaran: str = "",
+) -> dict[str, str]:
+    valid_rekap = [r for r in rekap_rows if r.get("snp")]
+    if not valid_rekap:
+        return {"kekuatan": "", "kelemahan": "", "rekomendasi": ""}
+
+    ranked = []
+    for r in valid_rekap:
+        per = int(r.get("skor_perolehan", 0))
+        pct = (per / SKOR_MAKS_PER_SNP) * 100.0
+        ranked.append((per, pct, str(r["snp"])))
+
+    desc = sorted(ranked, key=lambda x: (-x[0], x[2]))
+    top2 = desc[:2]
+    next_good = [x for x in desc[2:] if x[1] >= 80.0]
+
+    top_txt = " dan ".join(
+        f"{nama} ({per}/{SKOR_MAKS_PER_SNP}; {_fmt_pct_id(pct)})"
+        for per, pct, nama in top2
+    )
+    if next_good:
+        extra_names = " dan ".join(nama.split(". ", 1)[-1].title() for _, _, nama in next_good)
+        same_score = len({x[0] for x in next_good}) == 1
+        p0, pct0, _ = next_good[0]
+        if same_score and len(next_good) > 1:
+            kekuatan = (
+                f"Standar dengan capaian tertinggi adalah {top_txt}, diikuti {extra_names} "
+                f"(masing-masing {p0}/{SKOR_MAKS_PER_SNP}; {_fmt_pct_id(pct0)})."
+            )
+        else:
+            extra_txt = ", ".join(
+                f"{nama} ({per}/{SKOR_MAKS_PER_SNP}; {_fmt_pct_id(pct)})"
+                for per, pct, nama in next_good
+            )
+            kekuatan = f"Standar dengan capaian tertinggi adalah {top_txt}, diikuti {extra_txt}."
+    else:
+        kekuatan = f"Standar dengan capaian tertinggi adalah {top_txt}."
+
+    skor_0 = [str(d.get("Kode", "")).strip() for d in all_detail_rows if int(d.get("Skor", -1)) == 0 and d.get("Kode")]
+    skor_1 = [str(d.get("Kode", "")).strip() for d in all_detail_rows if int(d.get("Skor", -1)) == 1 and d.get("Kode")]
+    skor_2 = [str(d.get("Kode", "")).strip() for d in all_detail_rows if int(d.get("Skor", -1)) == 2 and d.get("Kode")]
+
+    asc = sorted(ranked, key=lambda x: (x[0], x[2]))
+    low2 = asc[:2]
+    low_txt = " dan ".join(
+        f"{nama} ({per}/{SKOR_MAKS_PER_SNP}; {_fmt_pct_id(pct)})"
+        for per, pct, nama in low2
+    )
+    bagian_indikator = []
+    if skor_0:
+        bagian_indikator.append(f"{', '.join(skor_0)} (skor 0)")
+    if skor_1:
+        bagian_indikator.append(f"{', '.join(skor_1)} (skor 1)")
+    if bagian_indikator:
+        kelemahan = (
+            f"Standar yang perlu diprioritaskan untuk ditingkatkan adalah {low_txt}, "
+            f"khususnya indikator bernilai rendah: {' serta '.join(bagian_indikator)}."
+        )
+    else:
+        kelemahan = f"Standar yang perlu diprioritaskan untuk ditingkatkan adalah {low_txt}."
+
+    tp_clean = (tahun_pelajaran or "").replace(" ", "")
+    target_tp = f"TP {tp_clean}" if tp_clean and tp_clean != "-" else "tahun pelajaran berjalan"
+    poin_rek = []
+    if skor_0:
+        poin_rek.append(
+            f"1) Segera penuhi bukti fisik dan pelaksanaan pada indikator berskor 0 ({', '.join(skor_0)});"
+        )
+    if skor_1:
+        no = len(poin_rek) + 1
+        poin_rek.append(
+            f"{no}) Perkuat perencanaan, dokumentasi, dan implementasi pada indikator berskor 1 ({', '.join(skor_1)});"
+        )
+    if skor_2:
+        no = len(poin_rek) + 1
+        poin_rek.append(
+            f"{no}) Lengkapi bukti fisik pada indikator berskor 2 ({', '.join(skor_2)})."
+        )
+    if not poin_rek:
+        poin_rek.append(
+            "1) Pertahankan praktik baik pada seluruh SNP dan lakukan pemutakhiran bukti fisik secara berkala."
+        )
+    rekomendasi = " ".join(poin_rek) + f" Target pemenuhan: akhir Semester Genap {target_tp}."
+
+    return {
+        "kekuatan": kekuatan,
+        "kelemahan": kelemahan,
+        "rekomendasi": rekomendasi,
+    }
+
+
+def sync_catatan_dengan_skor(
+    skor_key: str,
+    prev_skor_key: str,
+    cat_key: str,
+    kode: str,
+    snp: str,
+    force_fill: bool = False,
+) -> None:
+    skor_baru = int(st.session_state.get(skor_key, 0))
+    skor_lama = int(st.session_state.get(prev_skor_key, skor_baru))
+    pedoman = get_pedoman_indikator(kode, snp)
+
+    teks_baru = str(pedoman.get(skor_baru, "")).strip()
+    teks_lama = str(pedoman.get(skor_lama, "")).strip()
+    cat_saat_ini = str(st.session_state.get(cat_key, "")).strip()
+
+    if force_fill or cat_saat_ini == "" or cat_saat_ini == teks_lama:
+        st.session_state[cat_key] = teks_baru
+
+    st.session_state[prev_skor_key] = skor_baru
 
 
 def init_db() -> None:
@@ -175,6 +295,7 @@ def apply_pending_edit_if_any() -> None:
             if skor_val not in (0, 1, 2, 3, 4):
                 skor_val = 0
             st.session_state[f"skor_{snp}_{i}"] = skor_val
+            st.session_state[f"prev_skor_{snp}_{i}"] = skor_val
             st.session_state[f"cat_{snp}_{i}"] = str(saved.get("Catatan Temuan", saved.get("Catatan", "")))
             st.session_state[f"link_{snp}_{i}"] = str(saved.get("Tautan Bukti", ""))
 
@@ -1060,13 +1181,34 @@ elif menu_aktif == MENU_REKAP:
     m3.metric("Kategori Mutu", kategori_mutu(nilai_akhir))
 
     st.markdown("### D. Kesimpulan, Kekuatan Utama, dan Rekomendasi Tindak Lanjut")
-    default_kuat = str(selected_rec.get("kekuatan") or "") if selected_rec else ""
-    default_lemah = str(selected_rec.get("kelemahan") or "") if selected_rec else ""
-    default_rek = str(selected_rec.get("rekomendasi") or "") if selected_rec else ""
+    auto_kesimpulan = generate_kesimpulan_otomatis(
+        rekap_rows,
+        all_detail_rows,
+        ident_export.get("Tahun Pelajaran", ""),
+    )
 
-    kekuatan = st.text_area("1. Kekuatan Utama Satuan Pendidikan", value=default_kuat, key="input_kuat", height=80)
-    kelemahan = st.text_area("2. Aspek yang Perlu Ditingkatkan", value=default_lemah, key="input_lemah", height=80)
-    rekomendasi = st.text_area("3. Rekomendasi Tindak Lanjut & Target Waktu Perbaikan", value=default_rek, key="input_rek", height=80)
+    col_d_title, col_d_btn = st.columns([4, 1.5])
+    col_d_title.caption("Isian D.1–D.3 dapat terisi otomatis dari hasil skor 8 SNP dan tetap bisa diedit manual.")
+    if col_d_btn.button("↺ Isi Otomatis D.1–D.3", use_container_width=True):
+        st.session_state["input_kuat"] = auto_kesimpulan["kekuatan"]
+        st.session_state["input_lemah"] = auto_kesimpulan["kelemahan"]
+        st.session_state["input_rek"] = auto_kesimpulan["rekomendasi"]
+        st.rerun()
+
+    saved_kuat = str(selected_rec.get("kekuatan") or "").strip() if selected_rec else ""
+    saved_lemah = str(selected_rec.get("kelemahan") or "").strip() if selected_rec else ""
+    saved_rek = str(selected_rec.get("rekomendasi") or "").strip() if selected_rec else ""
+
+    if not str(st.session_state.get("input_kuat", "")).strip():
+        st.session_state["input_kuat"] = saved_kuat or auto_kesimpulan["kekuatan"]
+    if not str(st.session_state.get("input_lemah", "")).strip():
+        st.session_state["input_lemah"] = saved_lemah or auto_kesimpulan["kelemahan"]
+    if not str(st.session_state.get("input_rek", "")).strip():
+        st.session_state["input_rek"] = saved_rek or auto_kesimpulan["rekomendasi"]
+
+    kekuatan = st.text_area("1. Kekuatan Utama Satuan Pendidikan", key="input_kuat", height=85)
+    kelemahan = st.text_area("2. Aspek yang Perlu Ditingkatkan", key="input_lemah", height=85)
+    rekomendasi = st.text_area("3. Rekomendasi Tindak Lanjut & Target Waktu Perbaikan", key="input_rek", height=95)
     kesimpulan = {"kekuatan": kekuatan, "kelemahan": kelemahan, "rekomendasi": rekomendasi}
 
     df_det_exp = pd.DataFrame(all_detail_rows) if all_detail_rows else pd.DataFrame(
@@ -1096,6 +1238,12 @@ else:
         for s_val in range(5):
             st.write(f"**Skor {s_val}** ({RUBRIK_SKOR.get(s_val, '')}): {pedoman_aktif.get(s_val, '')}")
 
+    auto_isi_catatan = st.checkbox(
+        "Isi otomatis Catatan Temuan sesuai Pedoman Penskoran saat skor diubah",
+        value=True,
+        key=f"auto_cat_{menu_aktif}",
+    )
+
     rows_db = []
 
     for i, entry in enumerate(items, start=1):
@@ -1103,6 +1251,22 @@ else:
         indikator = entry["indikator"]
         bukti_rujukan = entry["bukti_dukung"]
         placeholder_cat = ringkas_contoh_bukti(bukti_rujukan)
+
+        skor_key = f"skor_{menu_aktif}_{i}"
+        prev_skor_key = f"prev_skor_{menu_aktif}_{i}"
+        cat_key = f"cat_{menu_aktif}_{i}"
+        link_key = f"link_{menu_aktif}_{i}"
+
+        if skor_key not in st.session_state:
+            st.session_state[skor_key] = 0
+        if prev_skor_key not in st.session_state:
+            st.session_state[prev_skor_key] = int(st.session_state[skor_key])
+        if cat_key not in st.session_state:
+            st.session_state[cat_key] = (
+                str(get_pedoman_indikator(kode, menu_aktif).get(int(st.session_state[skor_key]), "")).strip()
+                if auto_isi_catatan
+                else ""
+            )
 
         c_kiri, c_skor, c_kanan = st.columns([4.5, 1.4, 4.1])
         with c_kiri:
@@ -1113,10 +1277,30 @@ else:
                 for s_val in range(5):
                     st.caption(f"**Skor {s_val}:** {ped_butir.get(s_val, '')}")
 
-        skor = c_skor.selectbox("Skor (0–4)", [0, 1, 2, 3, 4], index=0, key=f"skor_{menu_aktif}_{i}")
+        skor = c_skor.selectbox(
+            "Skor (0–4)",
+            [0, 1, 2, 3, 4],
+            key=skor_key,
+            on_change=sync_catatan_dengan_skor if auto_isi_catatan else None,
+            args=(skor_key, prev_skor_key, cat_key, kode, menu_aktif, False) if auto_isi_catatan else (),
+        )
+        if not auto_isi_catatan:
+            st.session_state[prev_skor_key] = int(skor)
+
         with c_kanan:
-            catatan = st.text_input("Catatan Temuan", key=f"cat_{menu_aktif}_{i}", placeholder=placeholder_cat)
-            tautan = st.text_input("Tautan Bukti", key=f"link_{menu_aktif}_{i}", placeholder="https://drive.google.com/...")
+            cat_hdr_col, cat_btn_col = st.columns([2.5, 1.5])
+            cat_hdr_col.caption("Catatan Temuan")
+            if cat_btn_col.button("↺ Sesuai Skor", key=f"sync_cat_{menu_aktif}_{i}", use_container_width=True):
+                sync_catatan_dengan_skor(skor_key, prev_skor_key, cat_key, kode, menu_aktif, force_fill=True)
+                st.rerun()
+
+            catatan = st.text_input(
+                "Catatan Temuan",
+                key=cat_key,
+                label_visibility="collapsed",
+                placeholder=placeholder_cat,
+            )
+            tautan = st.text_input("Tautan Bukti", key=link_key, placeholder="https://drive.google.com/...")
             t_clean = tautan.strip()
             if t_clean:
                 if t_clean.startswith(("https://", "http://")):
