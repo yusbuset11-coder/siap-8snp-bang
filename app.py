@@ -214,7 +214,9 @@ def init_db() -> None:
         cols_info = [r[1] for r in conn.execute("PRAGMA table_info(pemantauan_8snp)").fetchall()]
         if "status_data" not in cols_info:
             conn.execute("ALTER TABLE pemantauan_8snp ADD COLUMN status_data TEXT DEFAULT 'Final'")
-        conn.execute("UPDATE pemantauan_8snp SET status_data = 'Final' WHERE status_data IS NULL OR TRIM(status_data) = ''")
+        conn.execute(
+            "UPDATE pemantauan_8snp SET status_data = 'Final' WHERE status_data IS NULL OR TRIM(status_data) = ''"
+        )
 
 
 def queue_record_for_edit(record_id: int) -> None:
@@ -349,14 +351,32 @@ def simpan_pemantauan(
     pct_val: float,
     kat_val: str,
     rows_payload: list[dict],
-) -> None:
+) -> tuple[bool, int]:
+    """Menyimpan / memperbarui data pemantauan. Mengembalikan (is_update, record_id)."""
     detail_str = json.dumps(rows_payload, ensure_ascii=False)
     kuat_val = st.session_state.input_kuat
     lemah_val = st.session_state.input_lemah
     rek_val = st.session_state.input_rek
 
+    target_id = st.session_state.edit_id
+    is_update = target_id is not None
+
     with sqlite3.connect(DB_PATH) as conn:
-        if st.session_state.edit_id is not None:
+        # Upsert otomatis untuk draf agar tidak menumpuk baris duplikat
+        if target_id is None and status_data == "Draft":
+            existing_draft = conn.execute(
+                """
+                SELECT id FROM pemantauan_8snp
+                WHERE npsn = ? AND snp = ? AND COALESCE(status_data, 'Final') = 'Draft'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (npsn_val, snp_val),
+            ).fetchone()
+            if existing_draft:
+                target_id = int(existing_draft[0])
+                is_update = True
+
+        if target_id is not None:
             conn.execute(
                 """
                 UPDATE pemantauan_8snp
@@ -372,13 +392,14 @@ def simpan_pemantauan(
                     sekolah_val, alamat_val, ks_val, petugas_val, nip_jab_val,
                     snp_val, skor_total, SKOR_MAKS_PER_SNP, pct_val, kat_val,
                     detail_str, kuat_val, lemah_val, rek_val, status_data,
-                    st.session_state.edit_id,
+                    target_id,
                 ),
             )
             st.session_state.edit_id = None
             st.session_state.edit_status_data = "Final"
+            return is_update, int(target_id)
         else:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO pemantauan_8snp (
                     tanggal, tahun_pelajaran, kota, npsn, jenjang, status_sekolah,
@@ -395,6 +416,7 @@ def simpan_pemantauan(
                     detail_str, kuat_val, lemah_val, rek_val, status_data,
                 ),
             )
+            return False, int(cur.lastrowid)
 
 
 def _set_cell_shading(cell, fill_hex: str) -> None:
@@ -550,7 +572,7 @@ def to_excel_bytes(ident: dict, df_rekap: pd.DataFrame, df_detail: pd.DataFrame,
                 if fill.fill_type:
                     cell.fill = fill
                 cell.border = border
-                if col in {"Skor Maksimal", "Skor Perolehan", "No"}:
+                if col in {"Skor Maksimal", "Skor Perolehan", "No", "Status Data"}:
                     cell.alignment = Alignment(horizontal="center", vertical="center")
                 elif col == "Persentase (%)":
                     cell.number_format = "0.0"
@@ -559,20 +581,52 @@ def to_excel_bytes(ident: dict, df_rekap: pd.DataFrame, df_detail: pd.DataFrame,
                     cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
             ws.row_dimensions[i].height = 25
 
-        r_ptr = hdr_row + len(df_rekap) + 2
+        # Baris total keseluruhan
+        tot_r = hdr_row + len(df_rekap) + 1
+        tot_maks = int(df_rekap["Skor Maksimal"].sum()) if "Skor Maksimal" in df_rekap.columns else TOTAL_SKOR_MAKS
+        tot_per = int(df_rekap["Skor Perolehan"].sum()) if "Skor Perolehan" in df_rekap.columns else 0
+        pct_tot = (tot_per / tot_maks * 100.0) if tot_maks else 0.0
+        for j, col in enumerate(df_rekap.columns, start=1):
+            cell = ws.cell(row=tot_r, column=j)
+            cell.font, cell.fill, cell.border = f_bold, sub, border
+            if col == "Komponen Standar Nasional Pendidikan":
+                cell.value = "TOTAL KESELURUHAN 8 SNP"
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+            elif col == "Skor Maksimal":
+                cell.value = tot_maks
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif col == "Skor Perolehan":
+                cell.value = tot_per
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif col == "Persentase (%)":
+                cell.value = round(pct_tot, 1)
+                cell.number_format = "0.0"
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif col == "Status Data":
+                cell.value = kategori_mutu(pct_tot)
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.value = ""
+        ws.row_dimensions[tot_r].height = 26
+
+        r_ptr = tot_r + 2
         for k, v in [
             ("D.1 Kekuatan Utama", kesimpulan.get("kekuatan", "-")),
             ("D.2 Aspek yang Perlu Ditingkatkan", kesimpulan.get("kelemahan", "-")),
             ("D.3 Rekomendasi Tindak Lanjut", kesimpulan.get("rekomendasi", "-")),
         ]:
             ws.cell(row=r_ptr, column=1, value=k).font = f_bold
+            ws.cell(row=r_ptr, column=1).border = border
+            ws.cell(row=r_ptr, column=1).fill = sub
             ws.merge_cells(start_row=r_ptr, start_column=2, end_row=r_ptr, end_column=max_c)
             ws.cell(row=r_ptr, column=2, value=v or "-").font = f_body
             ws.cell(row=r_ptr, column=2).alignment = Alignment(wrap_text=True, vertical="top")
-            ws.row_dimensions[r_ptr].height = 42
+            for c in range(2, max_c + 1):
+                ws.cell(row=r_ptr, column=c).border = border
+            ws.row_dimensions[r_ptr].height = 46
             r_ptr += 1
 
-        sum_w = {1: 30, 2: 44, 3: 18, 4: 18, 5: 18, 6: 18}
+        sum_w = {1: 30, 2: 44, 3: 20, 4: 18, 5: 18, 6: 18}
         for c_idx, w in sum_w.items():
             ws.column_dimensions[get_column_letter(c_idx)].width = w
         ws.views.sheetView[0].showGridLines = True
@@ -704,6 +758,19 @@ def to_docx_bytes(ident: dict, rekap_rows: list[dict], detail_rows: list[dict], 
 
     for snp in SNP_LIST:
         items_snp = grouped.get(snp, [])
+        if not items_snp:
+            items_snp = [
+                {
+                    "Kode": it["kode"],
+                    "Aspek / Indikator Pemantauan": it["indikator"],
+                    "Bukti Fisik Rujukan": it["bukti_dukung"],
+                    "Skor": 0,
+                    "Catatan Temuan": "Belum diinput",
+                    "Tautan Bukti": "",
+                }
+                for it in get_indikator_items(snp)
+            ]
+
         tbl_b = doc.add_table(rows=1, cols=8)
         tbl_b.alignment = WD_TABLE_ALIGNMENT.CENTER
         _set_table_borders(tbl_b, "94A3B8", "4")
@@ -848,6 +915,7 @@ def to_docx_bytes(ident: dict, rekap_rows: list[dict], detail_rows: list[dict], 
         _set_cell_margins(cell, 65, 65, 85, 85)
         pt_row = cell.paragraphs[0]
         pt_row.paragraph_format.space_after = Pt(0)
+        pt_row.alignment = WD_ALIGN_PARAGRAPH.CENTER if j not in (0, 1) else WD_ALIGN_PARAGRAPH.LEFT
         rt = pt_row.add_run(v)
         rt.bold, rt.font.size = True, Pt(10.5)
     _set_table_fixed_layout(tbl_c, [1.5, 14.8, 3.6, 3.7, 3.7])
@@ -1077,6 +1145,7 @@ if menu_aktif == MENU_PEDOMAN:
                 ped_butir = get_pedoman_indikator(it["kode"], snp_pedoman)
                 for s_val in range(5):
                     st.write(f"**Skor {s_val}:** {ped_butir.get(s_val, '')}")
+
 elif menu_aktif == MENU_REKAP:
     st.markdown("### C. Rekapitulasi Hasil Pemantauan 8 SNP")
     school_map = get_school_records(df_db)
@@ -1085,7 +1154,7 @@ elif menu_aktif == MENU_REKAP:
         st.warning("Belum ada data sekolah tersimpan di database.")
         selected_rec = None
         target_npsn = npsn.strip()
-        sertakan_draft = False
+        sertakan_draft = True
     else:
         school_keys = list(school_map.keys())
         default_idx = 0
@@ -1102,7 +1171,7 @@ elif menu_aktif == MENU_REKAP:
             index=default_idx,
             key="export_school_select",
         )
-        sertakan_draft = col_draft.checkbox("Sertakan Draft", value=False, key="rekap_include_draft")
+        sertakan_draft = col_draft.checkbox("Sertakan Draft", value=True, key="rekap_include_draft")
         selected_rec = school_map[selected_school_key]
         col_sync.button(
             "Muat Identitas Sekolah",
@@ -1165,6 +1234,20 @@ elif menu_aktif == MENU_REKAP:
                 d_rows = []
             for dr in d_rows:
                 all_detail_rows.append({"SNP": s_name, **dr})
+        else:
+            for it in get_indikator_items(s_name):
+                all_detail_rows.append(
+                    {
+                        "SNP": s_name,
+                        "Kode": it["kode"],
+                        "Aspek / Indikator Pemantauan": it["indikator"],
+                        "Bukti Fisik Rujukan": it["bukti_dukung"],
+                        "Skor": 0,
+                        "Catatan Temuan": "Belum diinput",
+                        "Tautan Bukti": "",
+                        "Status Tautan": "Kosong",
+                    }
+                )
 
     df_rekap_ui = pd.DataFrame(
         [
@@ -1188,7 +1271,7 @@ elif menu_aktif == MENU_REKAP:
     )
 
     col_d_title, col_d_btn = st.columns([4, 1.5])
-    col_d_title.caption("Isian D.1–D.3 dapat terisi otomatis dari hasil skor 8 SNP dan tetap bisa diedit manual.")
+    col_d_title.caption("Isian D.1–D.3 terisi otomatis dari hasil skor 8 SNP dan tetap bisa diedit manual.")
     if col_d_btn.button("↺ Isi Otomatis D.1–D.3", use_container_width=True):
         st.session_state["input_kuat"] = auto_kesimpulan["kekuatan"]
         st.session_state["input_lemah"] = auto_kesimpulan["kelemahan"]
@@ -1211,24 +1294,23 @@ elif menu_aktif == MENU_REKAP:
     rekomendasi = st.text_area("3. Rekomendasi Tindak Lanjut & Target Waktu Perbaikan", key="input_rek", height=95)
     kesimpulan = {"kekuatan": kekuatan, "kelemahan": kelemahan, "rekomendasi": rekomendasi}
 
-    df_det_exp = pd.DataFrame(all_detail_rows) if all_detail_rows else pd.DataFrame(
-        columns=["SNP", "Kode", "Aspek / Indikator Pemantauan", "Bukti Fisik Rujukan", "Skor", "Catatan Temuan", "Tautan Bukti", "Status Tautan"]
-    )
+    df_det_exp = pd.DataFrame(all_detail_rows)
     e1, e2 = st.columns(2)
     e1.download_button(
         "📊 Download Instrumen Lengkap Excel (.xlsx)",
         data=to_excel_bytes(ident_export, df_rekap_ui, df_det_exp, kesimpulan),
-        file_name=f"Instrumen_8SNP_{(target_npsn or 'sekolah')}.xlsx",
+        file_name=f"Instrumen_8SNP_{(target_npsn or 'sekolah')}_Lengkap.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
     )
     e2.download_button(
         "📄 Download Instrumen Lengkap Word (.docx)",
         data=to_docx_bytes(ident_export, rekap_rows, all_detail_rows, kesimpulan),
-        file_name=f"Instrumen_8SNP_{(target_npsn or 'sekolah')}.docx",
+        file_name=f"Instrumen_8SNP_{(target_npsn or 'sekolah')}_Lengkap.docx",
         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         use_container_width=True,
     )
+
 else:
     items = get_indikator_items(menu_aktif)
     st.markdown(f"### {menu_aktif} ({len(items)} Butir • Maks. {SKOR_MAKS_PER_SNP})")
@@ -1337,20 +1419,22 @@ else:
     klik_final = b_final.button(label_final, type="primary", use_container_width=True)
 
     if klik_draft or klik_final:
-        if not npsn.strip() or not nama_sekolah.strip():
-            st.warning("Isi minimal **NPSN** dan **Nama Satuan Pendidikan**.")
+        if klik_final and (not npsn.strip() or not nama_sekolah.strip()):
+            st.warning("Untuk **Simpan Permanen (Final)**, isi minimal **NPSN** dan **Nama Satuan Pendidikan**.")
         else:
             status_simpan = "Draft" if klik_draft else "Final"
-            is_update = st.session_state.edit_id is not None
-            simpan_pemantauan(
+            npsn_simpan = npsn.strip() or "DRAFT-NPSN"
+            sekolah_simpan = nama_sekolah.strip() or "Sekolah Belum Diisi"
+
+            is_update, rec_id = simpan_pemantauan(
                 status_data=status_simpan,
                 tgl_str=now_dt.strftime("%Y-%m-%d %H:%M"),
                 tp_val=tp.strip(),
                 kota_val=kota.strip(),
-                npsn_val=npsn.strip(),
+                npsn_val=npsn_simpan,
                 jenjang_val=jenjang,
                 status_sk_val=status_sk,
-                sekolah_val=nama_sekolah.strip(),
+                sekolah_val=sekolah_simpan,
                 alamat_val=alamat_sekolah.strip(),
                 ks_val=ks_nip.strip(),
                 petugas_val=petugas.strip(),
@@ -1362,9 +1446,9 @@ else:
                 rows_payload=rows_db,
             )
             if is_update:
-                st.success(f"Data pemantauan berhasil diperbarui sebagai **{status_simpan}**.")
+                st.success(f"Data pemantauan (ID #{rec_id}) berhasil diperbarui sebagai **{status_simpan}**.")
             else:
-                st.success(f"{menu_aktif} tersimpan sebagai **{status_simpan}**.")
+                st.success(f"{menu_aktif} tersimpan sebagai **{status_simpan}** (ID #{rec_id}).")
             st.rerun()
 
 st.markdown("### Riwayat & Draft Tersimpan Permanen")
