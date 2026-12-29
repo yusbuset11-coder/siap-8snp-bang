@@ -219,6 +219,49 @@ def init_db() -> None:
         )
 
 
+def load_snp_into_session(snp: str, detail_rows: list[dict]) -> None:
+    items = get_indikator_items(snp)
+    for i, _entry in enumerate(items, start=1):
+        saved = detail_rows[i - 1] if i - 1 < len(detail_rows) else {}
+        skor_val = int(saved.get("Skor", 0))
+        if skor_val not in (0, 1, 2, 3, 4):
+            skor_val = 0
+        st.session_state[f"skor_{snp}_{i}"] = skor_val
+        st.session_state[f"prev_skor_{snp}_{i}"] = skor_val
+        st.session_state[f"cat_{snp}_{i}"] = str(saved.get("Catatan Temuan", saved.get("Catatan", "")))
+        st.session_state[f"link_{snp}_{i}"] = str(saved.get("Tautan Bukti", ""))
+
+
+def maybe_autoload_snp_from_db(snp: str, npsn_val: str) -> None:
+    """Memuat draf/data tersimpan untuk (npsn, snp) saat berpindah SNP jika belum pernah dimuat."""
+    if snp not in SNP_LIST or st.session_state.edit_id is not None:
+        return
+    npsn_key = (npsn_val or "").strip() or "DRAFT-NPSN"
+    loaded_map: dict[str, str] = st.session_state.setdefault("loaded_snp_keys", {})
+    marker = f"{npsn_key}::{snp}"
+    if loaded_map.get(snp) == marker:
+        return
+
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            """
+            SELECT detail_json FROM pemantauan_8snp
+            WHERE npsn = ? AND snp = ?
+            ORDER BY id DESC LIMIT 1
+            """,
+            (npsn_key, snp),
+        ).fetchone()
+
+    if row and row[0]:
+        try:
+            detail_rows = json.loads(row[0] or "[]")
+        except json.JSONDecodeError:
+            detail_rows = []
+        load_snp_into_session(snp, detail_rows)
+
+    loaded_map[snp] = marker
+
+
 def queue_record_for_edit(record_id: int) -> None:
     with sqlite3.connect(DB_PATH) as conn:
         row = conn.execute(
@@ -289,17 +332,9 @@ def apply_pending_edit_if_any() -> None:
     snp = pending["snp"]
     if snp in SNP_LIST:
         st.session_state.menu_aktif = snp
-        items = get_indikator_items(snp)
-        detail_rows = pending["detail_rows"]
-        for i, _entry in enumerate(items, start=1):
-            saved = detail_rows[i - 1] if i - 1 < len(detail_rows) else {}
-            skor_val = int(saved.get("Skor", 0))
-            if skor_val not in (0, 1, 2, 3, 4):
-                skor_val = 0
-            st.session_state[f"skor_{snp}_{i}"] = skor_val
-            st.session_state[f"prev_skor_{snp}_{i}"] = skor_val
-            st.session_state[f"cat_{snp}_{i}"] = str(saved.get("Catatan Temuan", saved.get("Catatan", "")))
-            st.session_state[f"link_{snp}_{i}"] = str(saved.get("Tautan Bukti", ""))
+        load_snp_into_session(snp, pending["detail_rows"])
+        npsn_key = (pending["npsn"] or "").strip() or "DRAFT-NPSN"
+        st.session_state.setdefault("loaded_snp_keys", {})[snp] = f"{npsn_key}::{snp}"
 
 
 def get_school_records(df_db: pd.DataFrame) -> dict[str, dict]:
@@ -331,6 +366,35 @@ def apply_school_to_form(rec: dict) -> None:
     st.session_state.input_kuat = str(rec.get("kekuatan") or "")
     st.session_state.input_lemah = str(rec.get("kelemahan") or "")
     st.session_state.input_rek = str(rec.get("rekomendasi") or "")
+    st.session_state.loaded_snp_keys = {}
+
+
+def build_rows_from_session(snp: str) -> list[dict]:
+    items = get_indikator_items(snp)
+    rows_payload = []
+    for i, entry in enumerate(items, start=1):
+        kode = entry["kode"]
+        indikator = entry["indikator"]
+        bukti_rujukan = entry["bukti_dukung"]
+        skor = int(st.session_state.get(f"skor_{snp}_{i}", 0))
+        catatan = str(st.session_state.get(f"cat_{snp}_{i}", "")).strip()
+        t_clean = str(st.session_state.get(f"link_{snp}_{i}", "")).strip()
+        if t_clean:
+            status_t = "Valid" if t_clean.startswith(("https://", "http://")) else "Perlu Cek"
+        else:
+            status_t = "Kosong"
+        rows_payload.append(
+            {
+                "Kode": kode,
+                "Aspek / Indikator Pemantauan": indikator,
+                "Bukti Fisik Rujukan": bukti_rujukan,
+                "Skor": skor,
+                "Catatan Temuan": catatan,
+                "Tautan Bukti": t_clean,
+                "Status Tautan": status_t,
+            }
+        )
+    return rows_payload
 
 
 def simpan_pemantauan(
@@ -351,18 +415,17 @@ def simpan_pemantauan(
     pct_val: float,
     kat_val: str,
     rows_payload: list[dict],
+    force_new_record: bool = False,
 ) -> tuple[bool, int]:
-    """Menyimpan / memperbarui data pemantauan. Mengembalikan (is_update, record_id)."""
     detail_str = json.dumps(rows_payload, ensure_ascii=False)
     kuat_val = st.session_state.input_kuat
     lemah_val = st.session_state.input_lemah
     rek_val = st.session_state.input_rek
 
-    target_id = st.session_state.edit_id
+    target_id = None if force_new_record else st.session_state.edit_id
     is_update = target_id is not None
 
     with sqlite3.connect(DB_PATH) as conn:
-        # Upsert otomatis untuk draf agar tidak menumpuk baris duplikat
         if target_id is None and status_data == "Draft":
             existing_draft = conn.execute(
                 """
@@ -395,28 +458,29 @@ def simpan_pemantauan(
                     target_id,
                 ),
             )
-            st.session_state.edit_id = None
-            st.session_state.edit_status_data = "Final"
+            if not force_new_record:
+                st.session_state.edit_id = None
+                st.session_state.edit_status_data = "Final"
             return is_update, int(target_id)
-        else:
-            cur = conn.execute(
-                """
-                INSERT INTO pemantauan_8snp (
-                    tanggal, tahun_pelajaran, kota, npsn, jenjang, status_sekolah,
-                    nama_sekolah, alamat_sekolah, kepala_sekolah_nip, petugas,
-                    nip_jabatan, snp, skor_perolehan, skor_maks, persen,
-                    kategori, detail_json, kekuatan, kelemahan, rekomendasi,
-                    status_data
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    tgl_str, tp_val, kota_val, npsn_val, jenjang_val, status_sk_val,
-                    sekolah_val, alamat_val, ks_val, petugas_val, nip_jab_val,
-                    snp_val, skor_total, SKOR_MAKS_PER_SNP, pct_val, kat_val,
-                    detail_str, kuat_val, lemah_val, rek_val, status_data,
-                ),
-            )
-            return False, int(cur.lastrowid)
+
+        cur = conn.execute(
+            """
+            INSERT INTO pemantauan_8snp (
+                tanggal, tahun_pelajaran, kota, npsn, jenjang, status_sekolah,
+                nama_sekolah, alamat_sekolah, kepala_sekolah_nip, petugas,
+                nip_jabatan, snp, skor_perolehan, skor_maks, persen,
+                kategori, detail_json, kekuatan, kelemahan, rekomendasi,
+                status_data
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                tgl_str, tp_val, kota_val, npsn_val, jenjang_val, status_sk_val,
+                sekolah_val, alamat_val, ks_val, petugas_val, nip_jab_val,
+                snp_val, skor_total, SKOR_MAKS_PER_SNP, pct_val, kat_val,
+                detail_str, kuat_val, lemah_val, rek_val, status_data,
+            ),
+        )
+        return False, int(cur.lastrowid)
 
 
 def _set_cell_shading(cell, fill_hex: str) -> None:
@@ -581,7 +645,6 @@ def to_excel_bytes(ident: dict, df_rekap: pd.DataFrame, df_detail: pd.DataFrame,
                     cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
             ws.row_dimensions[i].height = 25
 
-        # Baris total keseluruhan
         tot_r = hdr_row + len(df_rekap) + 1
         tot_maks = int(df_rekap["Skor Maksimal"].sum()) if "Skor Maksimal" in df_rekap.columns else TOTAL_SKOR_MAKS
         tot_per = int(df_rekap["Skor Perolehan"].sum()) if "Skor Perolehan" in df_rekap.columns else 0
@@ -1005,6 +1068,7 @@ for k, default in [
     ("menu_aktif", SNP_LIST[0]),
     ("edit_id", None),
     ("edit_status_data", "Final"),
+    ("loaded_snp_keys", {}),
     ("input_tp", f"{datetime.now().year} / {datetime.now().year + 1}"),
     ("input_kota", ""),
     ("input_npsn", ""),
@@ -1042,6 +1106,7 @@ if st.session_state.edit_id is not None:
     if c_col.button("Batal Edit", use_container_width=True):
         st.session_state.edit_id = None
         st.session_state.edit_status_data = "Final"
+        st.session_state.loaded_snp_keys = {}
         st.rerun()
 
 with st.expander("A. Identitas Satuan Pendidikan & Petugas Pemantauan", expanded=True):
@@ -1073,6 +1138,8 @@ for idx, snp in enumerate(SNP_LIST):
         key=f"btn_snp_{idx}",
     ):
         st.session_state.menu_aktif = snp
+        st.session_state.edit_id = None
+        st.session_state.edit_status_data = "Final"
         st.rerun()
 
 n1, n2 = st.columns(2)
@@ -1312,6 +1379,7 @@ elif menu_aktif == MENU_REKAP:
     )
 
 else:
+    maybe_autoload_snp_from_db(menu_aktif, npsn)
     items = get_indikator_items(menu_aktif)
     st.markdown(f"### {menu_aktif} ({len(items)} Butir • Maks. {SKOR_MAKS_PER_SNP})")
 
@@ -1413,43 +1481,81 @@ else:
     m1.metric("Skor Perolehan SNP", f"{skor_perolehan} / {SKOR_MAKS_PER_SNP}")
     m2.metric("Persentase SNP", f"{pct_snp:.1f}%")
 
-    b_draft, b_final = st.columns(2)
+    b_draft, b_draft_all, b_final = st.columns(3)
     label_final = "💾 Update & Finalkan" if st.session_state.edit_id else "💾 Simpan Permanen"
-    klik_draft = b_draft.button("📝 Simpan Draft", use_container_width=True)
+    klik_draft = b_draft.button("📝 Simpan Draft SNP Ini", use_container_width=True)
+    klik_draft_all = b_draft_all.button("💾 Simpan Draft Semua SNP (1–8)", use_container_width=True)
     klik_final = b_final.button(label_final, type="primary", use_container_width=True)
 
-    if klik_draft or klik_final:
+    if klik_draft or klik_draft_all or klik_final:
         if klik_final and (not npsn.strip() or not nama_sekolah.strip()):
             st.warning("Untuk **Simpan Permanen (Final)**, isi minimal **NPSN** dan **Nama Satuan Pendidikan**.")
         else:
-            status_simpan = "Draft" if klik_draft else "Final"
             npsn_simpan = npsn.strip() or "DRAFT-NPSN"
             sekolah_simpan = nama_sekolah.strip() or "Sekolah Belum Diisi"
+            tgl_now = now_dt.strftime("%Y-%m-%d %H:%M")
 
-            is_update, rec_id = simpan_pemantauan(
-                status_data=status_simpan,
-                tgl_str=now_dt.strftime("%Y-%m-%d %H:%M"),
-                tp_val=tp.strip(),
-                kota_val=kota.strip(),
-                npsn_val=npsn_simpan,
-                jenjang_val=jenjang,
-                status_sk_val=status_sk,
-                sekolah_val=sekolah_simpan,
-                alamat_val=alamat_sekolah.strip(),
-                ks_val=ks_nip.strip(),
-                petugas_val=petugas.strip(),
-                nip_jab_val=nip_jab.strip(),
-                snp_val=menu_aktif,
-                skor_total=skor_perolehan,
-                pct_val=pct_snp,
-                kat_val=kategori_mutu(pct_snp),
-                rows_payload=rows_db,
-            )
-            if is_update:
-                st.success(f"Data pemantauan (ID #{rec_id}) berhasil diperbarui sebagai **{status_simpan}**.")
+            if klik_draft_all:
+                saved_count = 0
+                for s_item in SNP_LIST:
+                    rows_s = rows_db if s_item == menu_aktif else build_rows_from_session(s_item)
+                    has_input = (s_item == menu_aktif) or any(
+                        int(r["Skor"]) > 0 or r["Catatan Temuan"] or r["Tautan Bukti"]
+                        for r in rows_s
+                    )
+                    if not has_input:
+                        continue
+                    skor_s = sum(int(r["Skor"]) for r in rows_s)
+                    pct_s = (skor_s / SKOR_MAKS_PER_SNP) * 100.0
+                    simpan_pemantauan(
+                        status_data="Draft",
+                        tgl_str=tgl_now,
+                        tp_val=tp.strip(),
+                        kota_val=kota.strip(),
+                        npsn_val=npsn_simpan,
+                        jenjang_val=jenjang,
+                        status_sk_val=status_sk,
+                        sekolah_val=sekolah_simpan,
+                        alamat_val=alamat_sekolah.strip(),
+                        ks_val=ks_nip.strip(),
+                        petugas_val=petugas.strip(),
+                        nip_jab_val=nip_jab.strip(),
+                        snp_val=s_item,
+                        skor_total=skor_s,
+                        pct_val=pct_s,
+                        kat_val=kategori_mutu(pct_s),
+                        rows_payload=rows_s,
+                        force_new_record=True,
+                    )
+                    saved_count += 1
+                st.success(f"Draft tersimpan untuk **{saved_count} SNP** (termasuk {menu_aktif}).")
+                st.rerun()
             else:
-                st.success(f"{menu_aktif} tersimpan sebagai **{status_simpan}** (ID #{rec_id}).")
-            st.rerun()
+                status_simpan = "Draft" if klik_draft else "Final"
+                is_update, rec_id = simpan_pemantauan(
+                    status_data=status_simpan,
+                    tgl_str=tgl_now,
+                    tp_val=tp.strip(),
+                    kota_val=kota.strip(),
+                    npsn_val=npsn_simpan,
+                    jenjang_val=jenjang,
+                    status_sk_val=status_sk,
+                    sekolah_val=sekolah_simpan,
+                    alamat_val=alamat_sekolah.strip(),
+                    ks_val=ks_nip.strip(),
+                    petugas_val=petugas.strip(),
+                    nip_jab_val=nip_jab.strip(),
+                    snp_val=menu_aktif,
+                    skor_total=skor_perolehan,
+                    pct_val=pct_snp,
+                    kat_val=kategori_mutu(pct_snp),
+                    rows_payload=rows_db,
+                )
+                if is_update:
+                    st.success(f"Data pemantauan (ID #{rec_id}) berhasil diperbarui sebagai **{status_simpan}**.")
+                else:
+                    st.success(f"{menu_aktif} tersimpan sebagai **{status_simpan}** (ID #{rec_id}).")
+                st.rerun()
 
 st.markdown("### Riwayat & Draft Tersimpan Permanen")
 if not df_db.empty:
@@ -1502,6 +1608,50 @@ if not df_db.empty:
                     st.session_state.edit_status_data = "Final"
                 st.success(f"ID #{sel_id} dihapus.")
                 st.rerun()
+
+    # Backup & Restore JSON untuk keamanan draf di Streamlit Cloud
+    with st.expander("Backup / Restore Draf (JSON)"):
+        json_backup = df_hist_filtered.to_json(orient="records", force_ascii=False, indent=2)
+        st.download_button(
+            "⬇️ Unduh Backup Riwayat/Draft (.json)",
+            data=json_backup.encode("utf-8"),
+            file_name=f"backup_siap_8snp_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+        up_json = st.file_uploader("Pulihkan dari file backup (.json)", type=["json"], key="restore_json_uploader")
+        if up_json is not None and st.button("⬆️ Restore ke Database", use_container_width=True):
+            try:
+                recs = json.loads(up_json.getvalue().decode("utf-8"))
+                if isinstance(recs, list) and recs:
+                    with sqlite3.connect(DB_PATH) as conn:
+                        for rec in recs:
+                            conn.execute(
+                                """
+                                INSERT INTO pemantauan_8snp (
+                                    tanggal, tahun_pelajaran, kota, npsn, jenjang, status_sekolah,
+                                    nama_sekolah, alamat_sekolah, kepala_sekolah_nip, petugas,
+                                    nip_jabatan, snp, skor_perolehan, skor_maks, persen,
+                                    kategori, detail_json, kekuatan, kelemahan, rekomendasi,
+                                    status_data
+                                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                """,
+                                (
+                                    rec.get("tanggal", ""), rec.get("tahun_pelajaran", ""), rec.get("kota", ""),
+                                    rec.get("npsn", ""), rec.get("jenjang", "SMK"), rec.get("status_sekolah", "Negeri"),
+                                    rec.get("nama_sekolah", ""), rec.get("alamat_sekolah", ""), rec.get("kepala_sekolah_nip", ""),
+                                    rec.get("petugas", ""), rec.get("nip_jabatan", ""), rec.get("snp", SNP_LIST[0]),
+                                    int(rec.get("skor_perolehan", 0)), int(rec.get("skor_maks", SKOR_MAKS_PER_SNP)),
+                                    float(rec.get("persen", 0.0)), rec.get("kategori", ""), rec.get("detail_json", "[]"),
+                                    rec.get("kekuatan", ""), rec.get("kelemahan", ""), rec.get("rekomendasi", ""),
+                                    rec.get("status_data", "Draft"),
+                                ),
+                            )
+                    st.session_state.loaded_snp_keys = {}
+                    st.success(f"Berhasil memulihkan {len(recs)} entri.")
+                    st.rerun()
+            except Exception as exc:
+                st.error(f"Gagal memulihkan JSON: {exc}")
 else:
     st.caption("Belum ada data tersimpan.")
 
